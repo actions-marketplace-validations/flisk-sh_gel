@@ -35,6 +35,11 @@
     "model-deprecation": "report",
     "html-a11y-basics": "report",
     "wrangler-observability": "report",
+    "debug-statements": "report",
+    "env-example-parity": "report",
+    "seo-meta": "report",
+    "site-files": "report",
+    "legal-pages": "report",
     "stale-base": "block"
   }
 }
