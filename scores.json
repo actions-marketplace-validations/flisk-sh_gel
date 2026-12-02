@@ -429,6 +429,17 @@
   "ok": true
  },
  {
+  "guard": "crawl-trap",
+  "cases": 7,
+  "good": 5,
+  "bad": 2,
+  "recall": 1,
+  "precision": 1,
+  "falseBlocks": 0,
+  "wrong": [],
+  "ok": true
+ },
+ {
   "guard": "install-ignore-scripts",
   "cases": 21,
   "good": 11,
