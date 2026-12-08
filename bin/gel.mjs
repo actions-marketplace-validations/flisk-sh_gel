@@ -3,7 +3,7 @@ import { measure as measureFirstScreen } from "../lib/five-second-render.mjs";
 import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { execFileSync, execSync } from "node:child_process";
 import { resolve, join, dirname } from "node:path";
-import { loadConfig } from "../lib/config.mjs";
+import { loadConfig, inputsReport, InputError } from "../lib/config.mjs";
 import { pickLane, lanePlan } from "../lib/lane.mjs";
 import { matchAny } from "../lib/glob.mjs";
 import { walk, readText } from "../lib/fs.mjs";
@@ -516,6 +516,8 @@ async function main() {
   }
   const blocked = results.filter((r) => !r.pass && r.level === "block");
   const record = {
+    // what CI inputs changed: they can come from a repo or org variable, so no commit shows them
+    ...(cfg.inputs && { inputs: cfg.inputs }),
     ts: new Date().toISOString(),
     repo: process.env.GITHUB_REPOSITORY ?? null,
     sha: process.env.GITHUB_SHA ?? null,
@@ -530,7 +532,7 @@ async function main() {
   };
   if (opt("record")) appendFileSync(opt("record"), JSON.stringify(record) + "\n");
 
-  const lines = [`## GEL  lane ${lane}`, `${reason}${lane === "C" ? ". A person approves this one." : ""}`, "", "| Guard | Level | Result |", "| --- | --- | --- |"];
+  const lines = [`## GEL  lane ${lane}`, `${reason}${lane === "C" ? ". A person approves this one." : ""}`, "", ...(cfg.inputs ? [...inputsReport(cfg.inputs), ""] : []), "| Guard | Level | Result |", "| --- | --- | --- |"];
   for (const r of results) lines.push(`| ${r.guard} | ${r.level} | ${r.pass ? "pass" : `${r.findings.length} finding(s)`} |`);
   for (const r of results.filter((x) => !x.pass)) {
     lines.push("", `### ${r.guard}`);
@@ -543,4 +545,4 @@ async function main() {
   if (process.env.GITHUB_ACTIONS) for (const r of results.filter((x) => !x.pass)) for (const f of collapse(r.findings).slice(0, 20)) console.log(`::${r.level === "block" ? "error" : "warning"} file=${f.file},line=${f.line || 1}::${r.guard}: ${f.message}`);
   process.exit(blocked.length ? 1 : 0);
 }
-main().catch((e) => { console.error(e); process.exit(2); });
+main().catch((e) => { console.error(e instanceof InputError ? e.message : e); process.exit(2); });
