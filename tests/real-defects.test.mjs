@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { collectChecks, collectDeployRuns } from "../lib/ctx-collect.mjs";
 import { verify, perf, parseMeasure } from "../lib/verify.mjs";
@@ -45,7 +46,9 @@ test("collectChecks gives up after the wait and says the check is still running"
   const ctx = await collectChecks(get, { repo: "o/r", sha: "abc", waitS: 5, now: () => (t += 3000), sleep: async () => {} });
   assert.equal(ctx.checksSettled, false);
   assert.deepEqual(ctx.pendingChecks, ["slow"]);
-  assert.equal((await (await loadGuard("checks-green")).run({ ctx, cfg: {}, files: [] })).pass, false);
+  const guard = await loadGuard("checks-green");
+  assert.equal((await guard.run({ ctx, cfg: {}, files: [] })).pass, true, "still running only warns by default");
+  assert.equal((await guard.run({ ctx, cfg: { checks_green: { allow_pending: false } }, files: [] })).pass, false);
 });
 
 test("collectChecks does not wait for a check the repo ignores", async () => {
@@ -204,12 +207,12 @@ test("the CLI: gel verify and gel perf write into the ctx file, and gel run judg
   try {
     r.put({ "src/price.mjs": "export const price = (n) => n * 3;\n" });
     r.commit("change");
-    const gel = new URL("../bin/gel.mjs", import.meta.url).pathname;
+    const gel = fileURLToPath(new URL("../bin/gel.mjs", import.meta.url));
     const ctx = join(r.root, "ctx.json");
-    execFileSync("node", [gel, "verify", "--root", r.root, "--base", r.base, "--ctx", ctx], { stdio: "pipe" });
+    execFileSync(process.execPath, [gel, "verify", "--root", r.root, "--base", r.base, "--ctx", ctx], { stdio: "pipe" });
     assert.equal(JSON.parse(readFileSync(ctx, "utf8")).verify.revert[0].caught, false);
     let code = 0, out = "";
-    try { execFileSync("node", [gel, "run", "--root", r.root, "--base", r.base, "--ctx", ctx], { encoding: "utf8", stdio: "pipe" }); } catch (e) { code = e.status; out = e.stdout; }
+    try { execFileSync(process.execPath, [gel, "run", "--root", r.root, "--base", r.base, "--ctx", ctx], { encoding: "utf8", stdio: "pipe" }); } catch (e) { code = e.status; out = e.stdout; }
     assert.equal(code, 1);
     assert.match(out, /no test exercises this change/);
   } finally { rmSync(r.root, { recursive: true, force: true }); }

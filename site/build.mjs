@@ -3,6 +3,9 @@
 //   node site/build.mjs
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { GUARD_NAMES } from "../lib/guards.mjs";
+import { DEFAULT_BLOCK } from "../lib/config.mjs";
+import { ICONS, GROUPS } from "./guards-data.mjs";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -74,13 +77,34 @@ const ticker = [
   `p50 ${S.msP50} ms per repo`, `${fmt(S.files)} files`, `${S.repos} repos`, `misses ${hard.n - hard.c}/${hard.n} by design`,
 ].map((t) => `<span>${esc(t)}</span>`).join("<i>/</i>");
 
+// Guards section: one card per guard, drawn from GUARD_NAMES so the count is never typed by hand.
+const listed = GROUPS.flatMap((g) => g[3].map((x) => x[0]));
+const missing = GUARD_NAMES.filter((n) => !listed.includes(n)), unknown = listed.filter((n) => !GUARD_NAMES.includes(n));
+if (missing.length || unknown.length || new Set(listed).size !== listed.length) throw new Error(`site/guards-data.mjs out of sync. missing: ${missing} unknown: ${unknown}`);
+const NG = GUARD_NAMES.length;
+const SC = JSON.parse(readFileSync(join(here, "..", "scores.json"), "utf8"));
+const labelled = SC.reduce((s, x) => s + x.cases, 0);
+const ic = (name, cls = "") => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const sprite = `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>${Object.entries(ICONS).map(([k2, d]) => `<symbol id="i-${k2}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${d}</symbol>`).join("")}</defs></svg>`;
+const groupHtml = GROUPS.map(([title, icon, blurb, items]) => `
+  <div class="grp"><div class="grp-h">${ic(icon, "big")}<div><h3>${esc(title)}</h3><p>${esc(blurb)}</p></div><span class="cnt">${items.length}</span></div>
+   <ul>${items.map(([n, i2, what]) => `<li><span class="gi">${ic(i2)}</span><div><b class="nm"><code>${n}</code>${DEFAULT_BLOCK.includes(n) ? '<em class="blk">blocks</em>' : ""}</b><span>${esc(what)}</span></div></li>`).join("")}</ul>
+  </div>`).join("");
+const guardsSection = `<section id="guards"><div class="wrap">
+ <div class="kicker">The guards</div>
+ <h2>${NG} guards.<span class="l2">${GROUPS.length} kinds of trouble.</span></h2>
+ <p class="sub">Each guard is a small Node file with labelled good and bad cases (${fmt(labelled)} in all). ${DEFAULT_BLOCK.length} block with no config; the rest start in report mode until you promote them.</p>
+ <div class="grps">${groupHtml}</div>
+</div></section>
+`;
+
 const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GEL: CI guards for AI pull requests</title>
-<meta name="description" content="Five CI checks for AI-written pull requests: leaked keys, unpinned actions, open workflow tokens, dead links, and PRs that say green while a check is red. Benchmarked on ${S.repos} public repos and ${C.withChecks} real pull requests.">
+<meta name="description" content="${NG} CI guards for AI-written pull requests. The five most common are benchmarked: leaked keys, unpinned actions, open workflow tokens, dead links, and PRs that say green while a check is red. Tested on ${S.repos} public repos and ${C.withChecks} real pull requests.">
 <meta property="og:title" content="GEL: your agent said all tests pass">
 <meta property="og:description" content="${C.flagged} of ${C.withChecks} real public PRs said green while a check was red. GEL catches it, plus leaked keys, unpinned actions and dead links.">
 <meta name="theme-color" content="#000000">
@@ -88,7 +112,7 @@ const html = `<!doctype html>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400;500;600&family=Geist+Mono:wght@400;500;600&family=Space+Grotesk:wght@700&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#000;--card:#0a0a0b;--card2:#111113;--ink:#fff;--soft:#d6d3cc;--muted:#9a9690;--faint:#5f5c57;--line:rgba(255,255,255,.1);--line2:rgba(255,255,255,.18);
+:root{--bg:#000;--card:#0a0a0b;--card2:#111113;--ink:#fff;--soft:#d6d3cc;--muted:#9a9690;--faint:#85817b;--line:rgba(255,255,255,.1);--line2:rgba(255,255,255,.18);
  --holo:linear-gradient(120deg,#7fe3f5 0%,#b49cff 50%,#ff9fd8 100%);--pink:#ff9fd8;--violet:#b49cff;--cyan:#7fe3f5;--green:#4ade80;
  --sans:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;color-scheme:dark}
 *{box-sizing:border-box}html{scroll-behavior:smooth;overflow-x:clip}
@@ -133,6 +157,18 @@ h1 .l2{display:block}
 .proof div{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px 22px}
 .proof b{display:block;font:200 40px/1.05 var(--sans);letter-spacing:-.03em}.proof span{font-size:14px;color:var(--muted)}.proof a{color:var(--soft)}
 
+.grps{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.grp{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px}
+.grp-h{display:flex;gap:14px;align-items:center;margin-bottom:14px}.grp-h h3{margin:0;font:500 16px var(--sans)}.grp-h p{margin:2px 0 0;font-size:13.5px;color:var(--muted)}
+.cnt{margin-left:auto;font:500 12px var(--mono);color:var(--violet);border:1px solid var(--line2);border-radius:999px;padding:3px 10px}
+.ic{width:18px;height:18px;flex:none}.ic.big{width:34px;height:34px;padding:7px;border-radius:10px;color:var(--violet);background:rgba(180,156,255,.1);border:1px solid rgba(180,156,255,.3)}
+.grp ul{list-style:none;margin:0;padding:0}.grp li{display:flex;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
+.nm{font-weight:400;display:block}.gi{color:var(--cyan);padding-top:2px}.grp li div{display:flex;flex-direction:column;gap:2px;min-width:0}.grp li code{color:var(--ink)}
+.grp li span:not(.gi){color:var(--muted);font-size:13.5px;line-height:1.45}
+.blk{font:500 9.5px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--pink);border:1px solid currentColor;border-radius:999px;padding:1px 7px;margin-left:8px;font-style:normal;vertical-align:1px}
+.hico{display:flex;gap:10px;flex-wrap:wrap;margin:26px 0 0;padding:0;list-style:none}.hico li{display:flex;gap:7px;align-items:center;font:400 12px var(--mono);color:var(--soft);border:1px solid var(--line);border-radius:999px;padding:6px 12px;background:var(--card)}.hico .ic{color:var(--violet);width:15px;height:15px}
+.step .ic,.card .ic.tg{color:var(--violet);vertical-align:-4px;margin-right:6px}
+@media(max-width:900px){.grps{grid-template-columns:1fr}}
 section{padding:100px 0 20px}
 h2{font:200 clamp(32px,4.2vw,52px)/1.08 var(--sans);letter-spacing:-.03em;margin:14px 0 18px}
 h2 .l2{display:block;color:var(--muted)}
@@ -180,7 +216,7 @@ td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabu
 
 .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
 .step{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px}
-.step code{font:500 13px var(--mono);color:var(--ink)}.step .ix{font:500 11px var(--mono);color:var(--violet)}.step p{color:var(--muted);font-size:14.5px;margin:8px 0 0}
+.step code{font:500 13px var(--mono);color:var(--ink)}.step .ix{display:inline-flex;align-items:center;gap:6px;font:500 11px var(--mono);color:var(--violet)}.step .ix .ic{margin:0;vertical-align:baseline}.step p{color:var(--muted);font-size:14.5px;margin:8px 0 0}
 .ladder{display:flex;gap:10px;flex-wrap:wrap;margin-top:22px;font:500 12px var(--mono)}
 .ladder span{padding:8px 14px;border-radius:999px;border:1px solid var(--line2);color:var(--soft)}.ladder i{font-style:normal;color:var(--faint);align-self:center}
 .ladder span.on{border-color:transparent;background:linear-gradient(#000,#000) padding-box,var(--holo) border-box;color:var(--ink)}
@@ -194,6 +230,7 @@ td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabu
 .code .lbl{display:block;font:500 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);padding:12px 18px;border-bottom:1px solid var(--line)}
 .code pre{margin:0;padding:18px;font:400 13px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--soft)}
 .code .copy{position:absolute;top:6px;right:8px}.kw{color:var(--violet)}
+.skip{position:absolute;left:-999px;top:8px;background:#fff;color:#000;padding:8px 14px;border-radius:8px;z-index:100}.skip:focus{left:8px}
 footer{margin-top:110px;border-top:1px solid var(--line);padding:28px 0 48px;font:400 12px var(--mono);color:var(--faint)}
 footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}footer a{color:var(--soft)}
 
@@ -205,18 +242,21 @@ footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
 <script defer data-domain="gel.flisk.si" src="https://flisk.sh/a.js"></script>
 </head>
 <body>
-<script src="https://flisk.si/assets/bar.js" data-product="GEL" data-icon="gel" data-accent="#b49cff" data-siblings="Cilytics,Ranker" data-text="Five CI checks for AI-written pull requests." defer></script>
-<div class="subnav"><div class="wrap"><a href="#bench">Bench</a><a href="#prs">Real PRs</a><a href="#eval">Eval</a><a href="#limits">Limits</a></div></div>
+<a class="skip" href="#top">Skip to content</a>
+<script src="https://flisk.si/assets/bar.js" data-product="GEL" data-icon="gel" data-accent="#b49cff" data-siblings="Cilytics,Ranker" data-text="${NG} CI guards for AI-written pull requests." defer></script>
+<div class="subnav"><div class="wrap"><a href="#guards">Guards</a><a href="#bench">Bench</a><a href="#prs">Real PRs</a><a href="#eval">Eval</a><a href="#limits">Limits</a></div></div>
 <div class="ticker" aria-hidden="true"><div class="run">${ticker}<i>/</i>${ticker}<i>/</i></div></div>
 
+${sprite}
 <main id="top">
 <header class="hero"><div class="wrap">
  <div class="hero-grid">
   <div>
    <div class="kicker">GEL &middot; Guard, Eval, Loop &middot; bench ${esc(S.date)}</div>
    <h1>Your agent said all tests pass.<span class="l2 holo">${share}% of the time, a check was red.</span></h1>
-   <p class="lead">Five plain checks for every pull request: leaked keys, unpinned actions, workflows with an open token, links to files that are gone, and a PR that says green while its checks say red. No model, no network, any language. Starts in report mode.</p>
-   <div class="cta"><a class="pill white" href="#install">Install in two lines</a><a class="pill" href="#bench">See the bench &darr;</a></div>
+   <p class="lead">${NG} plain checks for every pull request. The five most common are benchmarked below: leaked keys, unpinned actions, workflows with an open token, links to files that are gone, and a PR that says green while its checks say red. No model, no network, any language. Starts in report mode.</p>
+   <div class="cta"><a class="pill white" href="#install">Install in two lines</a><a class="pill" href="#guards">See all ${NG} guards &darr;</a><a class="pill" href="#bench">The bench</a></div>
+   <ul class="hico" aria-label="What GEL checks">${GROUPS.map(([t, i2]) => `<li>${ic(i2)}${esc(t)}</li>`).join("")}</ul>
   </div>
   <figure class="sphere" style="margin:0">
    <canvas id="sphere" width="880" height="880" role="img" aria-label="${C.withChecks} dots, one per real pull request with checks; ${C.flagged} are lit because the PR said green while a check was red"></canvas>
@@ -230,6 +270,7 @@ footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
  </div>
 </div></header>
 
+${guardsSection}
 <section id="bench"><div class="wrap">
  <div class="kicker">01 &middot; Benchmark</div>
  <h2>Same ${S.repos} repos. Same commits.<span class="l2">One planted defect at a time.</span></h2>
@@ -286,16 +327,16 @@ lane C  .github/workflows/release.yml  <span class="c"># a person approves this 
 
 <section id="how"><div class="wrap">
  <div class="kicker">04 &middot; How it works</div>
- <h2>Five guards. Three lanes.<span class="l2">One record per run.</span></h2>
+ <h2>Five core guards. Three lanes.<span class="l2">One record per run.</span></h2>
  <p class="sub">Each guard is a small Node file with labelled good and bad cases. GEL's own CI fails if a guard misses a bad case or flags a good one.</p>
  <div class="steps">
-  <div class="step"><span class="ix">guard 1</span><br><code>secret-scan</code><p>AWS, GitHub, Anthropic, OpenAI, Stripe live and Slack keys, and private key blocks. Skips tests, sample keys and placeholders.</p></div>
-  <div class="step"><span class="ix">guard 2</span><br><code>pinned-actions</code><p>Another org's action must be pinned to a commit SHA. Your org and <code>trusted_owners</code> may use tags.</p></div>
-  <div class="step"><span class="ix">guard 3</span><br><code>workflow-permissions</code><p>Every workflow job gets a token scope, never <code>write-all</code>, and <code>pull_request_target</code> never checks out the fork's code.</p></div>
-  <div class="step"><span class="ix">guard 4</span><br><code>dead-links</code><p>Links to files that are not in the repo. Knows doc sites without <code>.md</code>, Vite <code>public/</code> and symlinked READMEs.</p></div>
-  <div class="step"><span class="ix">guard 5</span><br><code>done-without-green</code><p>The PR says "all checks pass" and a check on its last commit failed, timed out or was cancelled.</p></div>
-  <div class="step"><span class="ix">lanes</span><br><code>A &middot; B &middot; C</code><p>Picked from the changed files, never a label. Docs and tests, product code, and workflows/auth/payment/deploy where a person approves.</p></div>
-  <div class="step"><span class="ix">loop</span><br><code>gel-record.jsonl</code><p>Every run writes one JSON line. Promote a guard to block once the record shows it was right.</p></div>
+  <div class="step"><span class="ix">${ic("key")}guard 1</span><br><code>secret-scan</code><p>AWS, GitHub, Anthropic, OpenAI, Stripe live and Slack keys, and private key blocks. Skips tests, sample keys and placeholders.</p></div>
+  <div class="step"><span class="ix">${ic("pin")}guard 2</span><br><code>pinned-actions</code><p>Another org's action must be pinned to a commit SHA. Your org and <code>trusted_owners</code> may use tags.</p></div>
+  <div class="step"><span class="ix">${ic("lock")}guard 3</span><br><code>workflow-permissions</code><p>Every workflow job gets a token scope, never <code>write-all</code>, and <code>pull_request_target</code> never checks out the fork's code.</p></div>
+  <div class="step"><span class="ix">${ic("link")}guard 4</span><br><code>dead-links</code><p>Links to files that are not in the repo. Knows doc sites without <code>.md</code>, Vite <code>public/</code> and symlinked READMEs.</p></div>
+  <div class="step"><span class="ix">${ic("check")}guard 5</span><br><code>done-without-green</code><p>The PR says "all checks pass" and a check on its last commit failed, timed out or was cancelled.</p></div>
+  <div class="step"><span class="ix">${ic("merge")}lanes</span><br><code>A &middot; B &middot; C</code><p>Picked from the changed files, never a label. Docs and tests, product code, and workflows/auth/payment/deploy where a person approves.</p></div>
+  <div class="step"><span class="ix">${ic("chart")}loop</span><br><code>gel-record.jsonl</code><p>Every run writes one JSON line. Promote a guard to block once the record shows it was right.</p></div>
  </div>
  <div class="ladder"><span class="on">report</span><i>&rarr;</i><span>block one guard</span><i>&rarr;</i><span>block all</span></div>
 </div></section>
@@ -342,15 +383,15 @@ lane C  .github/workflows/release.yml  <span class="c"># a person approves this 
  <h2>Two lines.<span class="l2">Then it runs on every PR.</span></h2>
  <p class="sub">Starts in report mode. Add a <code>gel.json</code> when you want a guard to block.</p>
  <div class="cards two">
-  <div class="code"><span class="lbl">As a step</span><button class="pill sm copy" data-copy="s1">Copy</button><pre id="s1">- <span class="kw">uses</span>: actions/checkout@v4
+  <div class="code"><span class="lbl">As a step</span><button class="pill sm copy" data-copy="s1" aria-label="Copy: As a step">Copy</button><pre id="s1">- <span class="kw">uses</span>: actions/checkout@v4
   <span class="kw">with</span>: { fetch-depth: 0 }
 - <span class="kw">uses</span>: flisk-sh/gel@v1</pre></div>
-  <div class="code"><span class="lbl">As a job</span><button class="pill sm copy" data-copy="s2">Copy</button><pre id="s2"><span class="kw">jobs</span>:
+  <div class="code"><span class="lbl">As a job</span><button class="pill sm copy" data-copy="s2" aria-label="Copy: As a job">Copy</button><pre id="s2"><span class="kw">jobs</span>:
   <span class="kw">gel</span>:
     <span class="kw">permissions</span>: { contents: read, checks: read, pull-requests: read }
     <span class="kw">uses</span>: flisk-sh/gel/.github/workflows/gel.yml@v1</pre></div>
-  <div class="code"><span class="lbl">On your laptop</span><button class="pill sm copy" data-copy="s3">Copy</button><pre id="s3">npx github:flisk-sh/gel run --root .</pre></div>
-  <div class="code"><span class="lbl">gel.json</span><button class="pill sm copy" data-copy="s4">Copy</button><pre id="s4">{
+  <div class="code"><span class="lbl">On your laptop</span><button class="pill sm copy" data-copy="s3" aria-label="Copy: On your laptop">Copy</button><pre id="s3">npx github:flisk-sh/gel run --root .</pre></div>
+  <div class="code"><span class="lbl">gel.json</span><button class="pill sm copy" data-copy="s4" aria-label="Copy: gel.json">Copy</button><pre id="s4">{
   "mode": "report",
   "guards": { "secret-scan": "block" },
   "trusted_owners": ["your-org"]
@@ -360,7 +401,7 @@ lane C  .github/workflows/release.yml  <span class="c"># a person approves this 
 </div></section>
 </main>
 
-<footer><div class="wrap"><span>GEL &middot; MIT &middot; bench run ${esc(S.date)}</span><span><a href="https://github.com/flisk-sh/gel">github.com/flisk-sh/gel</a> &middot; <a href="https://flisk.si">flisk.si</a></span></div></footer>
+<footer><div class="wrap"><span>GEL &middot; MIT &middot; bench run ${esc(S.date)}</span><span><a href="https://github.com/flisk-sh/gel">github.com/flisk-sh/gel</a> &middot; <a href="https://flisk.si">flisk.si</a> &middot; <a href="/privacy.html">Privacy</a> &middot; <a href="/terms.html">Terms</a> &middot; <a href="mailto:hello@flisk.sh">hello@flisk.sh</a></span></div></footer>
 <script>
 document.querySelectorAll("[data-copy]").forEach(b=>b.onclick=async()=>{try{await navigator.clipboard.writeText(document.getElementById(b.dataset.copy).innerText);b.textContent="Copied";setTimeout(()=>b.textContent="Copy",1200)}catch{}});
 (()=>{const cv=document.getElementById("sphere"),x=cv.getContext("2d"),N=${C.withChecks},F=${C.flagged},W=cv.width,R=W*.4;

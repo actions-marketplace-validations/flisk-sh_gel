@@ -1,0 +1,101 @@
+[
+  {
+    "name": "clean source",
+    "label": "good",
+    "files": {
+      "src/app.ts": "export const x = 1;\n"
+    }
+  },
+  {
+    "name": "console.log in a CLI script",
+    "label": "good",
+    "files": {
+      "bin/tool.mjs": "console.log('hi');\n"
+    }
+  },
+  {
+    "name": "console.log in a test",
+    "label": "good",
+    "files": {
+      "src/app.test.ts": "console.log('x');\n"
+    }
+  },
+  {
+    "name": "commented console.log",
+    "label": "good",
+    "files": {
+      "src/app.ts": "// console.log(x)\n"
+    }
+  },
+  {
+    "name": "gel-ignore on the line",
+    "label": "good",
+    "files": {
+      "src/app.ts": "console.log(x); // gel-ignore\n"
+    }
+  },
+  {
+    "name": "console.log in a tsx component under src",
+    "label": "bad",
+    "files": {
+      "src/Card.tsx": "export const C = () => { console.log('x'); return null; };\n"
+    }
+  },
+  {
+    "name": "console.debug in a tsx component",
+    "label": "bad",
+    "files": {
+      "lib/Button.tsx": "export const B = () => { console.debug('render'); return null; };\n"
+    }
+  },
+  {
+    "name": "debugger statement",
+    "label": "bad",
+    "files": {
+      "lib/util.js": "function f() {\n  debugger;\n}\n"
+    }
+  },
+  {
+    "name": "var_dump in php",
+    "label": "bad",
+    "files": {
+      "index.php": "<?php\nvar_dump($x);\n"
+    }
+  },
+  {
+    "name": "binding.pry in ruby",
+    "label": "bad",
+    "files": {
+      "app/model.rb": "def x\n  binding.pry\nend\n"
+    }
+  },
+  {
+    "name": "pdb in python",
+    "label": "bad",
+    "files": {
+      "app.py": "import pdb\npdb.set_trace()\n"
+    }
+  },
+  {
+    "name": "console.log in a site build script",
+    "label": "good",
+    "files": {
+      "site/build.mjs": "console.log('built');\n"
+    }
+  },
+  {
+    "name": "console.log in a server under src",
+    "label": "good",
+    "files": {
+      "cli/src/run.ts": "console.log('serving');\n",
+      "services/web/src/index.ts": "console.log('listening');\n"
+    }
+  },
+  {
+    "name": "console.log in a static site script",
+    "label": "bad",
+    "files": {
+      "public/app.js": "console.log('boot');\n"
+    }
+  }
+]

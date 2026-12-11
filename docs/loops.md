@@ -65,7 +65,7 @@ node bin/gel.mjs fix pinned-actions --root path/to/repo   # pins what the guard 
 node scripts/autofix.mjs --max 5 [--dry-run]             # the nightly loop over the repos Cilytics lists
 ```
 
-`gel fix` edits only the lines the guard reports, then runs every guard again over the whole tree. It exits 0 only when the target guard dropped, no other guard rose, and only workflow or action files changed. `.github/workflows/flywheel.yml` runs the loop each night and opens at most 5 PRs a night and never more than 3 loop PRs open at once (`--wip`), so unmerged work stops new work (branch `gel/fix-pinned-actions`). Kill switch: set the repository variable `GEL_PAUSE` to `1` (or run with `GEL_PAUSE=1`) and the run exits without touching anything. It needs the secret `GEL_AUTOFIX_GITHUB_TOKEN` (contents and pull requests: write on the org's repos); without it the run is a dry run.
+`gel fix` edits only the lines the guard reports, then runs every guard again over the whole tree. It exits 0 only when the target guard dropped, no other guard rose, and only workflow or action files changed. `.github/workflows/flywheel.yml` runs the loop each night and opens at most 5 PRs a night and never more than 3 loop PRs open at once (`--wip`), so unmerged work stops new work (branch `gel/fix-pinned-actions`). A third fixer, `crawl-trap` (`gel fix crawl-trap`, branch `gel/fix-crawl-trap`), flips `Allow: /prefix` to `Disallow: /prefix` on the line the guard names, in a robots.txt or in the source string a Worker serves. Its PR is **not** auto-merged: it changes what crawlers may read, so a person merges it, or closes it and lists a bounded prefix in `crawl_trap.allow`. Kill switch: set the repository variable `GEL_PAUSE` to `1` (or run with `GEL_PAUSE=1`) and the run exits without touching anything. It needs the secret `GEL_AUTOFIX_GITHUB_TOKEN` (contents and pull requests: write on the org's repos); without it the run is a dry run.
 
 ### Factory metrics
 
@@ -75,6 +75,10 @@ node bin/gel.mjs factory --repo flisk-sh/gel --limit 100   # or: gel factory prs
 
 The north star of the software factory: **human touch points per merged PR** (lower is better), with the share of PRs that took none and lead time (p50, p90). A touch point is one thing a person did: opening the PR by hand, each human review or comment, each human commit pushed after it opened, and merging it by hand (auto-merge is not a touch). A PR from a loop (branch `gel/...` or a bot author) costs nothing to open. It reads merged PRs through `gh`; nothing is written.
 
+## Keeping pins current
+
+`.github/workflows/bump-pins.yml` moves the GEL pin in every flisk-sh repo to the newest green `main` commit. It runs on every push to `main` (waiting for gel's own selftest and GEL checks first) and once a day as a backstop. It opens one PR per repo on `gel/bump-pin` and turns on squash auto-merge, so the pin lands once the repo's required checks pass. Under `"mode": "block"`, guards new to a repo are listed as `"report"` so a bump never turns CI red by itself. Kill switch: the repository variable `GEL_PAUSE`. Details and manual runs: [AGENTS.md](../AGENTS.md).
+
 ## Nightly meta-eval
 
 `.github/workflows/meta-eval.yml` runs every night: the selftest (recall and precision per guard), then the bench, then `bench/check.mjs`, which fails if any guard catches fewer planted defects or raises more findings on clean repos than `bench/baseline.json`. Changing the baseline is lane C.
@@ -82,3 +86,7 @@ The north star of the software factory: **human touch points per merged PR** (lo
 ## Release gate and deploy health
 
 The shared [flisk-sh/.github](https://github.com/flisk-sh/.github) workflows cover the stages after GEL: `release-gate.yml` waits for every check on the release commit and fails on a red or missing required one, and `deploy-health.yml` checks the deployed URL. The `flisk-release` starter wires both around a publish job.
+
+## Fix a failing pull request (opt in)
+
+The shared `gel.yml` only reads, so a failed guard turns CI red and stops there. A repo can opt in to `gel-fix.yml` (caller: `templates/gel-fix-caller.yml`): when a pull request **from the same repository** fails a guard GEL can fix (`pinned-actions`, `sonar-patterns`, `crawl-trap`), `scripts/fix-pr.mjs` runs those fixers on the PR branch and pushes **one commit** (`fix(gel): ... [gel-fix]`) to it. It edits only files the pull request already changes: a defect elsewhere in the tree is left for the nightly loop, so the PR never grows by code it did not touch. It pushes with the secret `GEL_AUTOFIX_GITHUB_TOKEN` (contents: write), because a commit pushed with the job's own token starts no workflow and CI would never run again on the fix; without the secret it reports and stops. It never runs on a fork, and it is safe to repeat: the commit starts the job again, the fixers find nothing better, and nothing is pushed. Kill switch: repository variable `GEL_PAUSE=1`. Dry run: `node scripts/fix-pr.mjs --base <sha> --repo owner/name --dry-run`.
