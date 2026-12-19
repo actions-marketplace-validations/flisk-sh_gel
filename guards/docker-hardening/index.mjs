@@ -8,6 +8,9 @@ export const name = "docker-hardening";
 
 export const isDockerfile = (f) => /(^|\/)(Dockerfile(\.[\w.-]+)?|[\w.-]+\.Dockerfile)$/.test(f) && !/(^|\/)(node_modules|vendor)\//.test(f);
 const INSTALL = /(^|[\s;&|(`'"])(?:bun\s+(?:install|add|i)|npm\s+(?:ci|install|add|i)|pnpm\s+(?:install|add|i)|yarn\s+(?:install|add))(?=\s|$|[;&|)`'"])/;
+const FROZEN = /--frozen-lockfile|--immutable|--locked|\bnpm\s+ci\b/;
+// an install that names a package (or is global) does not install from the lockfile
+const ADDS = /\s(?:-g|--global)(?=\s|$)|\b(?:install|add|i)\s+(?:-\S+\s+)*[@\w]/;
 const RUNNER = /(?:^|[\s;&|(])(?:npx|bunx|bun\s+x)\s+((?:-{1,2}[\w-]+\s+)*)([^\s;&|)-][^\s;&|)]*)/;
 
 // Instructions with `\` continuations joined, each with its first line number.
@@ -36,6 +39,7 @@ export function hitsFor(file, text) {
     if (kw === "USER") user = rest.trim();
     if (kw === "RUN") {
       for (const cmd of rest.split(/&&|;|\|\|/)) if (INSTALL.test(cmd) && !/--ignore-scripts/.test(cmd)) out.push({ file, line, message: `install runs dependency scripts, add --ignore-scripts (S6505): ${cmd.trim().slice(0, 80)}` });
+      for (const cmd of rest.split(/&&|;|\|\|/)) if (INSTALL.test(cmd) && !FROZEN.test(cmd) && !ADDS.test(cmd)) out.push({ file, line, message: `install without a frozen lockfile, use npm ci or --frozen-lockfile (S8543): ${cmd.trim().slice(0, 80)}` });
       const m = RUNNER.exec(rest);
       if (m && !/--no-install/.test(m[1]) && !m[2].replace(/^@/, "").includes("@") && !m[2].startsWith("$")) out.push({ file, line, message: `unpinned "${m[2]}" run at build: pin it as ${m[2]}@<version> (S8543)` });
     }
