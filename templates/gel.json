@@ -2,6 +2,7 @@
   "mode": "block",
   "guards": {
     "secret-scan": "block",
+    "conflict-markers": "block",
     "pinned-actions": "report",
     "workflow-permissions": "report",
     "dead-links": "report",
@@ -30,6 +31,8 @@
     "install-ignore-scripts": "report",
     "curl-https-only": "report",
     "log-injection": "report",
+    "os-command-path": "report",
+    "js-regex-backtracking": "report",
     "workflow-checkout-safety": "report",
     "llm-surface": "report",
     "grasp": "report",
@@ -41,6 +44,8 @@
     "env-example-parity": "report",
     "seo-meta": "report",
     "site-files": "report",
+    "directory-policy": "report",
+    "privacy-page": "report",
     "legal-pages": "report",
     "stale-base": "block"
   }

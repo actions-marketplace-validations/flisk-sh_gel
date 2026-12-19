@@ -29,9 +29,33 @@ node scripts/bump-pins.mjs --apply --max all
 
 Set the repository variable `GEL_PAUSE` to `1` to stop it.
 
+## Do not commit MCP bench files by hand
+
+`bench/mcp-probe.json` and `bench/worker-usage.json` in a repo with an MCP server go stale after 7 days. The `Refresh MCP bench files` workflow (`.github/workflows/bench-refresh.yml`, `scripts/bench-refresh.mjs`) measures every repo whose `docs/gel.json` names `"mcp_server": {"url"}` each Monday and Thursday, and opens one self-merging PR per repo on the branch `gel/bench-refresh`. A new MCP repo needs only that `mcp_server.url`; if its `/mcp` needs a key, add the server to `mcpProbeKeys` in flisk-sh/secrets.
+## Do not add CODEOWNERS by hand
+
+The `Ensure reviewers CODEOWNERS` workflow (`.github/workflows/codeowners.yml`, `scripts/codeowners.mjs`, text logic in `lib/codeowners.mjs`) runs daily. In every public, non-archived flisk-sh repo that runs GEL, it makes `@flisk-sh/reviewers` a code owner, so GitHub asks that team to review each new PR. It opens one PR per repo on the branch `gel/codeowners`, with auto-merge on.
+
+- Every CODEOWNERS rule that names owners gets the team, and a `*` rule is added if there is none (the last matching line wins). Rules with no owners stay unowned.
+- A repo where the team has no write access is skipped, because GitHub ignores such an owner. The run log lists those repos. Giving the team access is a person's decision; the next run picks the repo up.
+- It only requests reviews. It never turns on "Require review from Code Owners".
+
+```bash
+gh workflow run "Ensure reviewers CODEOWNERS" -R flisk-sh/gel -f dry_run=true   # report only
+gh workflow run "Ensure reviewers CODEOWNERS" -R flisk-sh/gel -f only=fleet     # some repos
+```
+
+## Do not add the deploy event by hand
+
+The `Ensure deploy event` workflow (`.github/workflows/deploy-event.yml`, `scripts/deploy-event.mjs`, text logic in `lib/deploy-event.mjs`) runs daily and on every change to those files. In every non-archived flisk-sh repo, each workflow that reads `secrets.CLOUDFLARE_API_TOKEN` and deploys after a merge (a `push` or `workflow_run` trigger) also runs on `repository_dispatch` `deploy-token-rotated`. flisk-sh/secrets sends that event after it stores a new token and waits for the deploy ([ADR-0028](https://github.com/flisk-sh/secrets/blob/main/docs/adr/0028-a-new-token-starts-its-deploy.md)). It opens one PR per repo on the branch `gel/deploy-event`, with auto-merge on.
+
+- The event deploys the way a manual run does: each `github.event_name == 'workflow_dispatch'` condition also accepts it (`'push'` where the workflow has no manual run).
+- Shell tests of the event name stay as they are, so the event takes the path a push takes (for example a check that the commit passed CI).
+- A green rotation run whose deploy job was skipped is red in flisk-sh/secrets, so a condition this rewrite missed shows up there.
+
 ## Default levels
 
-With no `mode` in `docs/gel.json`, `secret-scan`, `public-env-secrets`, `pinned-actions`, `workflow-permissions` and `legal-pages` block (`DEFAULT_BLOCK` in `lib/config.mjs`). Every other guard reports. A repo opts out per guard with `"report"` or `"off"`.
+With no `mode` in `docs/gel.json`, `secret-scan`, `conflict-markers`, `public-env-secrets`, `pinned-actions`, `workflow-permissions` and `legal-pages` block (`DEFAULT_BLOCK` in `lib/config.mjs`). Every other guard reports. A repo opts out per guard with `"report"` or `"off"`.
 
 ## Adding a guard
 

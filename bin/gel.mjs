@@ -20,6 +20,9 @@ import { collectRuns } from "../evals/ci-reliability/collect.mjs";
 import { fixPinned, lsRemoteResolver } from "../lib/fix-pinned.mjs";
 import { fixSonar, collectHits } from "../lib/fix-sonar.mjs";
 import { fixCrawlTrap } from "../lib/fix-crawl-trap.mjs";
+import { fixPrivacyPage } from "../lib/fix-privacy-page.mjs";
+import { fixDirectoryPolicy } from "../lib/fix-directory-policy.mjs";
+import { fixCheckout } from "../lib/fix-checkout.mjs";
 import { fixMcp } from "../lib/fix-mcp.mjs";
 import { probe as mcpProbe } from "../lib/mcp-probe.mjs";
 import { FIXER_NAMES, isFixer, outsideOf } from "../lib/fixers.mjs";
@@ -65,7 +68,7 @@ async function scanTree(root) {
 }
 
 // gel fix <guard>: fix what the guard reports, then let the guards score the result
-// gel fix sonar-patterns: rewrite `[ ]` to `[[ ]]` and bare `.sort()` in up to --max-files files, then lower the frozen baseline
+// gel fix sonar-patterns: rewrite `[ ]` to `[[ ]]`, bare `.sort()`, `.replace(/x.*$/gm, "")` and bare bunx/bun/node child processes in up to --max-files files, then lower the frozen baseline
 async function fixSonarPatterns(root) {
   const cfg = loadConfig(root);
   const files = walk(root).filter((f) => !matchAny(cfg.ignore, f));
@@ -79,16 +82,19 @@ async function fixSonarPatterns(root) {
   // lower the baseline of the files that got cleaner; it never rises
   const cfgPath = join(root, "docs/gel.json");
   const raw = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : null;
-  const base = raw?.sonar_patterns?.baseline;
+  // each guard keeps its own baseline: sonar-patterns, js-regex-backtracking and os-command-path
   let lowered = 0;
-  if (base) {
+  const ofGuard = (g) => (f) => collectHits(root, [f]).filter((h) => h.guard === g).length;
+  for (const [key, count] of [["sonar_patterns", ofGuard("sonar-patterns")], ["js_regex_backtracking", ofGuard("js-regex-backtracking")], ["os_command_path", ofGuard("os-command-path")]]) {
+    const base = raw?.[key]?.baseline;
+    if (!base) continue;
     for (const [f] of picked) {
       if (!(f in base)) continue;
-      const now = collectHits(root, [f]).length;
+      const now = count(f);
       if (now < base[f]) { if (now === 0) delete base[f]; else base[f] = now; lowered++; }
     }
-    if (lowered) { writeFileSync(cfgPath, JSON.stringify(raw, null, 2) + "\n"); res.files.push("docs/gel.json"); }
   }
+  if (lowered) { writeFileSync(cfgPath, JSON.stringify(raw, null, 2) + "\n"); res.files.push("docs/gel.json"); }
   const after = await scanTree(root);
   const counts = (s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v.count]));
   const worse = Object.keys(after).filter((k) => after[k].count > (before[k]?.count ?? 0));
@@ -142,8 +148,8 @@ async function fix() {
     process.env.GITHUB_REPOSITORY = repo;
   }
   const before = await scanTree(root);
-  const res = what === "crawl-trap" ? fixCrawlTrap(root, before[what]?.findings ?? []) : fixPinned(root, before[what]?.findings ?? [], lsRemoteResolver());
-  if (what === "crawl-trap") res.pinned = res.fixed;
+  const res = what === "privacy-page" ? fixPrivacyPage(root, before[what]?.findings ?? []) : what === "directory-policy" ? fixDirectoryPolicy(root, before[what]?.findings ?? []) : what === "crawl-trap" ? fixCrawlTrap(root, before[what]?.findings ?? []) : what === "workflow-checkout-safety" ? fixCheckout(root, before[what]?.findings ?? []) : fixPinned(root, before[what]?.findings ?? [], lsRemoteResolver());
+  if (what === "crawl-trap" || what === "directory-policy" || what === "workflow-checkout-safety" || what === "privacy-page") res.pinned = res.fixed;
   const after = await scanTree(root);
   const counts = (s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v.count]));
   const worse = Object.keys(after).filter((k) => after[k].count > (before[k]?.count ?? 0));
@@ -154,7 +160,7 @@ async function fix() {
   const report = { fixer: what, better, before: counts(before), after: counts(after), worse, outside, files: res.files, pinned: res.pinned, unresolved: res.unresolved };
   if (args.includes("--json")) console.log(JSON.stringify(report));
   else {
-    console.log(`${what}: ${before[what]?.count ?? 0} -> ${after[what]?.count ?? 0} findings, ${res.pinned} ${what === "crawl-trap" ? "closed" : "pinned"} in ${res.files.length} files${better ? "" : " (not better: do not open a PR)"}`);
+    console.log(`${what}: ${before[what]?.count ?? 0} -> ${after[what]?.count ?? 0} findings, ${res.pinned} ${what === "crawl-trap" || what === "directory-policy" || what === "privacy-page" ? "closed" : what === "workflow-checkout-safety" ? "made safe" : "pinned"} in ${res.files.length} files${better ? "" : " (not better: do not open a PR)"}`);
     if (worse.length) console.log(`worse: ${worse.join(", ")}`);
     for (const u of res.unresolved) console.log(`unresolved ${u.file}:${u.line} ${u.why}`);
   }
