@@ -101,6 +101,12 @@ test("a dry run writes nothing", () => {
   assert.equal(h.log.puts.length, 0);
 });
 
+test("flisk-tools requires its build checks, so auto-merge cannot land a red Web or Worker bundle", async () => {
+  const { WATCH } = await import("../lib/ruleset-watch.mjs");
+  const ft = WATCH.find((w) => w.repo === "flisk-tools");
+  assert.deepEqual(ft?.checks, ["gel / GEL guards", "Web", "Worker bundle"]);
+});
+
 test("culprit names who saved the version that dropped the checks, and nobody when none did", () => {
   const states = { 3: { rules: [] }, 2: { rules: [] }, 1: { rules: [rule(...GEL)] } };
   const history = [3, 2, 1].map((v) => ({ version_id: v, actor: { type: "User", id: 9 }, updated_at: `t${v}` }));
