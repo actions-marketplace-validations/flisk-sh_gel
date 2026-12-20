@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { isPaused, budget } from "../lib/brakes.mjs";
 import { stuckReasons, stuckTitle, revertTitle, findIssue, raise, resolve } from "../lib/stuck.mjs";
 import { isRebuildable, isRed, rebuildChangesNothing } from "../lib/stale-pr.mjs";
-import { dockerUnbuilt } from "../lib/fix-codescan.mjs";
+import { dockerLeaveOut } from "../lib/fix-codescan.mjs";
 import { FIXERS, FIXER_NAMES, ALERT_RULES, isFixer, mcpNotSelfMerging } from "../lib/fixers.mjs";
 
 // a file in the cloned repo as JSON, or null when it is missing or not JSON
@@ -191,17 +191,21 @@ for (const repo of repos) {
     const dockerBuild = (f, ctx) => sh("docker", ["build", "-q", "-f", join(dir, f), join(dir, ctx)], { timeout: 900_000 });
     // an image that does not build keeps its old Dockerfile: the rest of the PR still merges
     let dropped = 0;
+    const broke = []; // images that built before the fix and not after: the fixer's fault, so worth an alarm
     if (FIXER === "docker-hardening" && report.better && !dry) {
-      for (const { file, why } of dockerUnbuilt(report.files, dockerBuild)) {
-        sh("git", ["-C", dir, "checkout", "-q", "--", file]);
+      const restore = (file) => sh("git", ["-C", dir, "checkout", "-q", "--", file]);
+      for (const { file, why, broke: ours } of dockerLeaveOut(report.files, dockerBuild, restore)) {
         report.files = report.files.filter((f) => f !== file);
-        report.unresolved.push({ file, line: 1, why: `left as it was, it did not build with the fix (docker build: ${why})` });
+        const before = ours ? "but did without it" : "nor without it";
+        if (ours) broke.push(`\`${file}\` built before the fix and not with it (docker build: ${why})`);
+        report.unresolved.push({ file, line: 1, why: `left as it was, it did not build with the fix, ${before} (docker build: ${why})` });
         dropped++;
       }
       if (!report.files.some((f) => !f.endsWith(".json"))) {
-        const reasons = report.unresolved.slice(-dropped).slice(0, 5).map((u) => `\`${u.file}\` ${u.why}`);
+        // an image the repo cannot build anyway is not a stuck fix: nothing is left here for the fixer to do
         log(`- ${repo}: no changed image built, no PR`);
-        alarm(repo, reasons);
+        for (const u of report.unresolved.slice(-dropped)) log(`  left: \`${u.file}\` ${u.why}`);
+        alarm(repo, broke.slice(0, 5));
         continue;
       }
     }
@@ -265,6 +269,7 @@ for (const repo of repos) {
     let red = false;
     try { red = result !== "merged" && isRed(JSON.parse(sh("gh", ["pr", "view", url, "--json", "statusCheckRollup"]))); } catch { /* unknown: not red */ }
     if (red) alarm(repo, [`${url} is red, built on today's default branch`]);
+    else if (broke.length) alarm(repo, broke.slice(0, 5));
     else if (!rebuild || result === "merged") alarm(repo, []);
     opened++;
   } catch (e) {
