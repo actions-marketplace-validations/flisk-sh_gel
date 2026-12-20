@@ -6,7 +6,9 @@
 // Existing hits are frozen in docs/gel.json as "html_sanitization": {"baseline": {"<file>": <count>}}.
 export const name = "html-sanitization";
 
-const isCode = (f) => /\.[cm]?[jt]sx?$/.test(f) && !/\.d\.ts$/.test(f) && !/(^|\/)(node_modules|vendor|dist|build|public\/_app)\/|\.(min|generated)\.[cm]?js$/.test(f);
+const SKIP_DIR = /(^|\/)(node_modules|vendor|dist|build|public\/_app)\//;
+const BUILT_FILE = /\.(min|generated)\.[cm]?js$/;
+const isCode = (f) => /\.[cm]?[jt]sx?$/.test(f) && !/\.d\.ts$/.test(f) && !SKIP_DIR.test(f) && !BUILT_FILE.test(f);
 const TAG_FILTER = /\/<(?:script|style)\b[^\n]*<\\\/(?:script|style)/;
 // `/<[^>]*>|</g`: the second branch takes every `<` the first one leaves, so no tag can come out of one pass
 const NO_TAG_LEFT = /\/<\[\^>\][*+]>\|<\/[a-z]*g/;
