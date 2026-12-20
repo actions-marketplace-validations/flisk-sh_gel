@@ -19,18 +19,24 @@ on:
       repo:
         description: One repo (owner/name) instead of the Cilytics list
         default: ""
+      fixer:
+        description: Run only this fixer (a job name, for example privacy-page); empty runs all
+        default: ""
       dry_run:
         description: Report only, open nothing
         type: boolean
         default: false
 permissions:
   contents: read
+# One queue per target. GitHub keeps only one waiting run per group, so with a single group each dispatch for another
+# repo cancelled the one already waiting (the directory watcher's repos were dropped this way on 2026-12-19).
 concurrency:
-  group: autofix
+  # The hourly and nightly schedules queue apart too: an hourly run replaced a nightly one still waiting for a runner.
+  group: autofix-${{ inputs.repo || github.event.schedule || 'all' }}-${{ inputs.fixer || 'all' }}
   cancel-in-progress: false
 jobs:
   pinned-actions:
-    if: github.event_name != 'schedule' || github.event.schedule == '41 4 * * *'
+    if: (github.event_name != 'schedule' || github.event.schedule == '41 4 * * *') && (!inputs.fixer || inputs.fixer == 'pinned-actions')
     permissions: { contents: read, issues: write }
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -57,7 +63,7 @@ jobs:
         run: node scripts/autofix.mjs --max "$MAX" --wip "$WIP" ${REPO:+--repo "$REPO"} $DRY
   # SonarCloud findings the sonar-patterns guard knows (`[ ]` in bash, bare `.sort()`): fix up to 15 files per PR in flisk-sh/flisk-cli.
   sonar-patterns:
-    if: github.event_name != 'schedule' || github.event.schedule == '41 4 * * *'
+    if: (github.event_name != 'schedule' || github.event.schedule == '41 4 * * *') && (!inputs.fixer || inputs.fixer == 'sonar-patterns')
     permissions: { contents: read, issues: write }
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -84,7 +90,7 @@ jobs:
         run: node scripts/autofix.mjs --fixer sonar-patterns --max "$MAX" --wip "$WIP" --repo "$REPO" $DRY
   # A robots.txt that lets crawlers into pages a Worker proxies from another API (crawl-trap): one PR per repo, never auto-merged.
   crawl-trap:
-    if: github.event_name != 'schedule' || github.event.schedule == '41 4 * * *'
+    if: (github.event_name != 'schedule' || github.event.schedule == '41 4 * * *') && (!inputs.fixer || inputs.fixer == 'crawl-trap')
     permissions: { contents: read, issues: write }
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -112,7 +118,7 @@ jobs:
   # A privileged checkout (workflow-checkout-safety, S7631): add persist-credentials: false, and swap a push-gated workflow_run
   # head_sha ref for github.sha with a same-commit check in the job's if. Auto-merged; a PR head is left for a person.
   workflow-checkout-safety:
-    if: github.event_name != 'schedule' || github.event.schedule == '41 4 * * *'
+    if: (github.event_name != 'schedule' || github.event.schedule == '41 4 * * *') && (!inputs.fixer || inputs.fixer == 'workflow-checkout-safety')
     permissions: { contents: read, issues: write }
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -137,10 +143,37 @@ jobs:
           REPO: ${{ inputs.repo }}
           DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: node scripts/autofix.mjs --fixer workflow-checkout-safety --max "$MAX" --wip "$WIP" ${REPO:+--repo "$REPO"} $DRY
+  # Write scopes on the whole workflow (workflow-job-permissions, S8233): move them to the jobs. Auto-merged.
+  workflow-job-permissions:
+    if: (github.event_name != 'schedule' || github.event.schedule == '41 4 * * *') && (!inputs.fixer || inputs.fixer == 'workflow-job-permissions')
+    permissions: { contents: read, issues: write }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: GEL token
+        id: token
+        uses: ./.github/actions/gel-token
+        with:
+          app-id: ${{ secrets.GEL_APP_ID }}
+          private-key: ${{ secrets.GEL_APP_PRIVATE_KEY }}
+          fallback: ${{ secrets.GEL_AUTOFIX_GITHUB_TOKEN }}
+      - name: Fix and open PRs
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          ISSUES_TOKEN: ${{ github.token }} # alarms as issues in this repo (lib/stuck.mjs); the App has no issues permission
+          MAX: ${{ inputs.max || '5' }}
+          WIP: ${{ inputs.wip || '3' }}
+          GEL_PAUSE: ${{ vars.GEL_PAUSE }}
+          REPO: ${{ inputs.repo }}
+          DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: node scripts/autofix.mjs --fixer workflow-job-permissions --max "$MAX" --wip "$WIP" ${REPO:+--repo "$REPO"} $DRY
   # Plugin text the Claude plugin directory would hold for a person (directory-policy guard): reword what is safe to reword, one PR per repo,
   # auto-merged. Target: every org repo with GEL and a plugin folder. Code, commands, packages and real addresses are reported, never changed.
   directory-policy:
-    if: github.event_name != 'schedule' || github.event.schedule == '41 4 * * *'
+    if: (github.event_name != 'schedule' || github.event.schedule == '41 4 * * *') && (!inputs.fixer || inputs.fixer == 'directory-policy')
     permissions: { contents: read, issues: write }
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -167,7 +200,7 @@ jobs:
         run: node scripts/autofix.mjs --fixer directory-policy --max "$MAX" --wip "$WIP" ${REPO:+--repo "$REPO"} $DRY
   # A public Worker repo with no privacy page (privacy-page guard): write PRIVACY.md from facts found in the repo, one PR per repo, auto-merged.
   privacy-page:
-    if: github.event_name != 'schedule' || github.event.schedule == '41 4 * * *'
+    if: (github.event_name != 'schedule' || github.event.schedule == '41 4 * * *') && (!inputs.fixer || inputs.fixer == 'privacy-page')
     permissions: { contents: read, issues: write }
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -195,7 +228,7 @@ jobs:
   # An MCP server that directories cannot verify (mcp-server guard): probe it again, drop advertised lists nothing answers, and
   # have a model write missing tool titles, descriptions and annotations. Auto-merged; mcp-verify reverts it if the live server gets worse.
   mcp-server:
-    if: github.event_name != 'schedule' || github.event.schedule == '41 4 * * *'
+    if: (github.event_name != 'schedule' || github.event.schedule == '41 4 * * *') && (!inputs.fixer || inputs.fixer == 'mcp-server')
     permissions: { contents: read, issues: write }
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -223,8 +256,44 @@ jobs:
           REPO: ${{ inputs.repo }}
           DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: node scripts/autofix.mjs --fixer mcp-server --max "$MAX" --wip "$WIP" ${REPO:+--repo "$REPO"} $DRY
+  # Code-scanning alerts GEL fixes with a fixed rule (lib/fix-codescan.mjs): repos come from their open SonarCloud and CodeQL
+  # alerts and from Cilytics. One PR per fixer per repo, merged on green CI; a docker-hardening PR only once the job built each changed image.
+  code-scanning:
+    if: (github.event_name != 'schedule' || github.event.schedule == '41 4 * * *') && !inputs.fixer
+    permissions: { contents: read, issues: write }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        fixer: [install-ignore-scripts, frozen-install, docker-hardening, html-sanitization]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: GEL token
+        id: token
+        uses: ./.github/actions/gel-token
+        with:
+          app-id: ${{ secrets.GEL_APP_ID }}
+          private-key: ${{ secrets.GEL_APP_PRIVATE_KEY }}
+          fallback: ${{ secrets.GEL_AUTOFIX_GITHUB_TOKEN }}
+      - name: Fix and open PRs
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          ISSUES_TOKEN: ${{ github.token }} # alarms as issues in this repo (lib/stuck.mjs); the App has no issues permission
+          FIXER: ${{ matrix.fixer }}
+          MAX: ${{ inputs.max || '5' }}
+          WIP: ${{ inputs.wip || '3' }}
+          GEL_PAUSE: ${{ vars.GEL_PAUSE }}
+          REPO: ${{ inputs.repo }}
+          DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: node scripts/autofix.mjs --fixer "$FIXER" --max "$MAX" --wip "$WIP" ${REPO:+--repo "$REPO"} $DRY
   # After an MCP fix merges and deploys: probe the live server again, and revert the fix (auto-merged) if a step that passed now fails.
   mcp-verify:
+    if: ${{ !inputs.fixer }}
+    concurrency: { group: autofix-mcp-verify, cancel-in-progress: false } # two at once could revert a PR twice
     permissions: { contents: read, issues: write }
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -248,3 +317,56 @@ jobs:
           REPO: ${{ inputs.repo }}
           DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: node scripts/mcp-verify.mjs ${REPO:+--repo "$REPO"} $DRY
+  # Keeps each MCP repo's probe fresh and, after a clean week, makes its mcp-server guard block (scripts/mcp-promote.mjs).
+  mcp-promote:
+    if: (github.event_name != 'schedule' || github.event.schedule == '41 4 * * *') && !inputs.fixer
+    permissions: { contents: read, issues: write }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: GEL token
+        id: token
+        uses: ./.github/actions/gel-token
+        with:
+          app-id: ${{ secrets.GEL_APP_ID }}
+          private-key: ${{ secrets.GEL_APP_PRIVATE_KEY }}
+          fallback: ${{ secrets.GEL_AUTOFIX_GITHUB_TOKEN }}
+      - name: Refresh probes and promote clean guards
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          ISSUES_TOKEN: ${{ github.token }} # alarms as issues in this repo (lib/stuck.mjs), and reading public run records
+          GEL_BOT_LOGIN: ${{ steps.token.outputs.bot-login }}
+          GEL_MCP_KEYS: ${{ secrets.GEL_MCP_KEYS }} # URL -> key for servers whose /mcp needs one, written by flisk-sh/secrets
+          GEL_PAUSE: ${{ vars.GEL_PAUSE }}
+          REPO: ${{ inputs.repo }}
+          DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: node scripts/mcp-promote.mjs ${REPO:+--repo "$REPO"} $DRY
+  # A crashed job would otherwise be seen only by whoever reads the run list: keep one issue open for it.
+  alarm:
+    needs: [pinned-actions, sonar-patterns, crawl-trap, workflow-checkout-safety, workflow-job-permissions, directory-policy, privacy-page, mcp-server, code-scanning, mcp-verify, mcp-promote]
+    if: always()
+    permissions: { contents: read, issues: write }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Open or close the crash issue
+        env:
+          ISSUES_TOKEN: ${{ github.token }}
+          FAILED: ${{ contains(needs.*.result, 'failure') }}
+          NIGHTLY: ${{ github.event.schedule == '41 4 * * *' }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          export GH_TOKEN="$ISSUES_TOKEN"
+          title="GEL autofix job failed"
+          open=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [[ "$FAILED" == "true" ]]; then
+            body="A job of the autofix workflow failed: $RUN. This issue closes itself after the next nightly run that passes."
+            if [[ -n "$open" ]]; then gh issue comment "$open" --body "$body"; else gh issue create --title "$title" --body "$body"; fi
+          elif [[ -n "$open" && "$NIGHTLY" == "true" ]]; then
+            gh issue close "$open" --comment "The nightly run passed: $RUN"
+          fi

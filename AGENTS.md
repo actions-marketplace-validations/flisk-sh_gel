@@ -4,7 +4,7 @@
 
 Every flisk-sh repo pins GEL to a commit SHA in `.github/workflows/gel.yml`. The `Bump GEL pins` workflow (`.github/workflows/bump-pins.yml`, `scripts/bump-pins.mjs`) moves them for you:
 
-- It runs on every push to `main` (and daily as a backstop). It waits for gel's own `selftest` and `GEL guards` checks on the new commit, then opens or updates one PR per repo on the branch `gel/bump-pin`.
+- It runs every 6 hours, so merges are batched (a wave per push filled the org's runners); to move pins sooner, run `gh workflow run bump-pins.yml`. It waits for gel's own `selftest` and `GEL guards` checks on the new commit, then opens or updates one PR per repo on the branch `gel/bump-pin`.
 - Each PR has squash auto-merge switched on, so it lands once that repo's required checks pass. If a repo has "Allow auto-merge" off, the script turns the setting on for it and retries. A repo where GitHub still refuses (a private repo on a plan without the feature) is logged as `manual` in the run summary.
 - Every run also heals the open bump PRs: it turns on auto-merge on any that lack it and re-runs checks that were cancelled (a busy org cancels queued runs, and a cancelled required check blocks auto-merge for good). A check that failed is left alone: it is a real finding in that repo.
 - One run opens or moves at most 25 PRs (`--max N`, `--max all` for no cap); the daily run and the next push continue where it left off. A repo whose bump PR is already on the target with auto-merge on is skipped and does not count against the cap.
@@ -53,11 +53,22 @@ The `Ensure deploy event` workflow (`.github/workflows/deploy-event.yml`, `scrip
 - Shell tests of the event name stay as they are, so the event takes the path a push takes (for example a check that the commit passed CI).
 - A green rotation run whose deploy job was skipped is red in flisk-sh/secrets, so a condition this rewrite missed shows up there.
 
+## Do not merge agent pull requests by hand
+
+The `Merge green agent PRs` workflow (`.github/workflows/merge-green.yml`, `scripts/merge-green.mjs`, rules in `lib/merge-green.mjs`) squash merges `claude/*` pull requests across flisk-sh once every check passed. Never ask a person to merge one.
+
+- A pull request that needs a person's decision is opened as a **draft**, or labelled `hold`.
+- It never merges `secrets`, `gel` or `.github`, or a pull request from a fork.
+- To merge at once instead of waiting for the schedule: `gh workflow run "Merge green agent PRs" -R flisk-sh/gel`.
+- `GEL_PAUSE` set to `1` stops it, as for the other fleet jobs.
+
 ## Default levels
 
 With no `mode` in `docs/gel.json`, `secret-scan`, `conflict-markers`, `public-env-secrets`, `pinned-actions`, `workflow-permissions` and `legal-pages` block (`DEFAULT_BLOCK` in `lib/config.mjs`). Every other guard reports. A repo opts out per guard with `"report"` or `"off"`.
 
 ## Adding a guard
+
+The full checklist, also for fixers, scheduled jobs and ADRs, is in [docs/adding.md](docs/adding.md). Decisions are in `docs/adr/`, terms in `GLOSSARY.md`.
 
 A guard is `guards/<name>/index.mjs` (no node imports, takes `{ files, read, cfg }`) and `guards/<name>/cases.json` (at least 2 good and 2 bad). Then add the name to `GUARD_NAMES` in `lib/guards.mjs` (and to `WHOLE_TREE` if it judges the whole repo), a row to `README.md` and `docs/guards.md`, an entry in `templates/gel.json`, and regenerate the scores:
 
@@ -70,3 +81,14 @@ node bin/gel.mjs selftest --json > scores.json
 ## Running tests
 
 Run the tests with real Node and check `node --version` first: in some environments the `node` on PATH is Bun.
+
+## Do not add rollback to a deploy by hand
+
+The `Ensure safe deploy` workflow (`.github/workflows/safe-deploy.yml`, `scripts/safe-deploy.mjs`, text logic in `lib/safe-deploy.mjs`) runs daily and on every change to those files. In every non-archived flisk-sh repo, the step that runs `wrangler deploy` goes through `flisk-sh/.github/actions/safe-deploy`, which checks the live site and rolls the Worker back when the deploy broke it ([ADR-0001](https://github.com/flisk-sh/.github/blob/main/docs/adr/0001-release-and-rollback.md)). One PR per repo on the branch `gel/safe-deploy`, merged when green.
+
+- It leaves a deploy alone, and says why in the run log, when it picks an environment or config, when several steps deploy, when the config names no custom domain, or when that address does not answer 200.
+- A `# safe-deploy: off` comment in a workflow keeps it out.
+
+```bash
+gh workflow run "Ensure safe deploy" -R flisk-sh/gel -f dry_run=true   # report only
+```
