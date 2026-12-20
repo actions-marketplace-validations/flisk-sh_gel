@@ -71,7 +71,7 @@ The `Merge green agent PRs` workflow (`.github/workflows/merge-green.yml`, `scri
 
 ## Default levels
 
-With no `mode` in `docs/gel.json`, `secret-scan`, `conflict-markers`, `public-env-secrets`, `pinned-actions`, `workflow-permissions` and `legal-pages` block (`DEFAULT_BLOCK` in `lib/config.mjs`). Every other guard reports. A repo opts out per guard with `"report"` or `"off"`.
+With no `mode` in `docs/gel.json`, `secret-scan`, `conflict-markers`, `public-env-secrets`, `pinned-actions`, `workflow-permissions`, `legal-pages` and `shared-ci` block (`DEFAULT_BLOCK` in `lib/config.mjs`). Every other guard reports. A repo opts out per guard with `"report"` or `"off"`.
 
 ## Adding a guard
 
@@ -95,6 +95,7 @@ The `Ensure safe deploy` workflow (`.github/workflows/safe-deploy.yml`, `scripts
 
 - It leaves a deploy alone, and says why in the run log, when it picks an environment or config, when several steps deploy, when the config names no custom domain, or when that address does not answer 200.
 - A `# safe-deploy: off` comment in a workflow keeps it out.
+- An open PR with a commit the job did not make is left alone and logged, so a fix pushed by hand stays.
 
 ```bash
 gh workflow run "Ensure safe deploy" -R flisk-sh/gel -f dry_run=true   # report only
