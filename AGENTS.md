@@ -99,3 +99,7 @@ The `Ensure safe deploy` workflow (`.github/workflows/safe-deploy.yml`, `scripts
 ```bash
 gh workflow run "Ensure safe deploy" -R flisk-sh/gel -f dry_run=true   # report only
 ```
+
+## Do not close rejected autofix pull requests by hand
+
+`scripts/autofix.mjs` builds a PR with requested changes again with today's rules, asks that reviewer to review it again, and closes it when nothing is left to change. A change to `lib/fix*.mjs` or `scripts/autofix.mjs` on `main` runs the `Autofix` workflow at once. A review the rules cannot answer raises the stuck issue in this repo: fix the rule.
