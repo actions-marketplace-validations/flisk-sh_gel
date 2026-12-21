@@ -22,6 +22,7 @@ import { fixPinned, lsRemoteResolver } from "../lib/fix-pinned.mjs";
 import { fixSonar, collectHits } from "../lib/fix-sonar.mjs";
 import { fixCrawlTrap } from "../lib/fix-crawl-trap.mjs";
 import { fixPrivacyPage } from "../lib/fix-privacy-page.mjs";
+import { fixSharedFiles } from "../lib/shared-files.mjs";
 import { fixDirectoryPolicy } from "../lib/fix-directory-policy.mjs";
 import { regenerate, syncGenerated } from "../lib/fix-generated.mjs";
 import { fixCheckout } from "../lib/fix-checkout.mjs";
@@ -163,10 +164,10 @@ async function fix() {
   const CODESCAN = ["install-ignore-scripts", "frozen-install", "docker-hardening", "html-sanitization", "curl-https-only", "shell-install-scripts", "vite-client-types"];
   const installFix = what === "frozen-install" || what === "install-ignore-scripts";
   const synced = installFix ? syncDriftedLocks(root, walk(root)) : [];
-  let res = CODESCAN.includes(what) ? fixCodeScan(what, root, before[what]?.findings ?? [], walk(root)) : what === "privacy-page" ? fixPrivacyPage(root, before[what]?.findings ?? []) : what === "directory-policy" ? fixDirectoryPolicy(root, before[what]?.findings ?? []) : what === "crawl-trap" ? fixCrawlTrap(root, before[what]?.findings ?? []) : what === "workflow-job-permissions" ? fixPermissions(root, before[what]?.findings ?? []) : what === "workflow-checkout-safety" ? fixCheckout(root, before[what]?.findings ?? []) : fixPinned(root, before[what]?.findings ?? [], lsRemoteResolver());
+  let res = CODESCAN.includes(what) ? fixCodeScan(what, root, before[what]?.findings ?? [], walk(root)) : what === "privacy-page" ? fixPrivacyPage(root, before[what]?.findings ?? []) : what === "shared-files" ? fixSharedFiles(root, before[what]?.findings ?? []) : what === "directory-policy" ? fixDirectoryPolicy(root, before[what]?.findings ?? []) : what === "crawl-trap" ? fixCrawlTrap(root, before[what]?.findings ?? []) : what === "workflow-job-permissions" ? fixPermissions(root, before[what]?.findings ?? []) : what === "workflow-checkout-safety" ? fixCheckout(root, before[what]?.findings ?? []) : fixPinned(root, before[what]?.findings ?? [], lsRemoteResolver());
   if (what === "directory-policy" && args.includes("--regenerate")) res = regenerate(root, res);
   if (installFix) res.files = [...res.files, ...keepSynced(root, synced, res.fixed)];
-  if (what === "crawl-trap" || what === "directory-policy" || what === "workflow-checkout-safety" || what === "privacy-page" || what === "workflow-job-permissions" || CODESCAN.includes(what)) res.pinned = res.fixed;
+  if (what === "crawl-trap" || what === "directory-policy" || what === "workflow-checkout-safety" || what === "privacy-page" || what === "shared-files" || what === "workflow-job-permissions" || CODESCAN.includes(what)) res.pinned = res.fixed;
   const after = await scanTree(root);
   const counts = (s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v.count]));
   const worse = Object.keys(after).filter((k) => after[k].count > (before[k]?.count ?? 0));
@@ -321,7 +322,7 @@ async function main() {
   if (cmd === "north-star") {
     // gel north-star [--root .] [--measure [--publish]] [--json]: with --measure, run north_star.measure (it prints {"value":..,"baseline":..,"unit":..}),
     // stamp measuredAt and, in Actions, the run link, and write north_star.result; --publish also pushes it to the north-star
-    // branch (lib/north-star-branch.mjs). Then judge the newest result against the target. Exit 1 when the target is not met,
+    // branch (lib/north-star-branch.mjs). Then judge the newest result against the target ({"skipped": why} instead of a number: a notice, exit 0). Exit 1 when the target is not met,
     // or when the measure itself exited non-zero (its number is still published; its "problem" field is printed).
     const root = resolve(opt("root", "."));
     const cfg = loadConfig(root);
@@ -337,6 +338,12 @@ async function main() {
       catch (err) { out = String(err.stdout ?? ""); measureExit = err.status ?? 1; if (!out.trim()) throw err; }
       let r;
       try { r = JSON.parse(out.trim().split("\n").filter(Boolean).pop()); } catch { r = null; }
+      // {"skipped": why} from a measure that exited 0: there is nothing to measure yet (too little traffic). No number is
+      // written or published, and no code change could turn the run green, so it is a notice, not a failure.
+      if (!measureExit && r && r.value == null && typeof r.skipped === "string") {
+        console.log(`::notice::north star: not measured: ${r.skipped.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300)}`);
+        process.exit(0);
+      }
       if (typeof r?.value !== "number") { console.error(`north star: the measure printed no {"value": ...} line last${r?.problem ? `: ${r.problem}` : ""}`); process.exit(2); }
       measureFailed = measureExit ? `the measure exited ${measureExit}${r.problem ? `: ${r.problem}` : ""}` : null;
       const e = process.env;
@@ -466,7 +473,9 @@ async function main() {
     const ok = problems.every((p) => !p);
     if (args.includes("--json")) console.log(JSON.stringify({ ok, entries, problems: problems.filter(Boolean) }));
     else entries.forEach((e, i) => console.log(`endowment: ${problems[i] ?? ("made" in e ? said[i] : `${e.page}: ${said[i]}`)}`));
-    process.exit(ok ? 0 : 1);
+    // a published finding is the guard's to report: a red run here would turn the default branch red every week
+    if (publish) for (const p of problems.filter(Boolean)) console.error(`::warning::endowment: ${p.replace(/[\r\n]+/g, " ")}`);
+    process.exit(ok || publish ? 0 : 1);
   }
 
   if (cmd === "mcp-probe") {

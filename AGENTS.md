@@ -50,6 +50,13 @@ The `Ensure deploy workflow` workflow (`.github/workflows/deploy-workflow.yml`, 
 - A repository is left alone when an automatic release could do harm: no custom domain that answers 200, no tests `bun test` finds, packages to install, `migrations/`, a `schema.sql` that is not safe to run again, or a writer who cannot push to flisk-sh/gel. The log says which.
 - To keep a repository deploying by hand, close its PR or add `.github/no-auto-deploy`.
 
+## Do not add GEL-only skips or PR concurrency by hand
+
+The `Trim CI` workflow (`.github/workflows/ci-trim.yml`, `scripts/ci-trim.mjs`, text logic in `lib/ci-trim.mjs`) runs daily and on every change to those files. It opens or moves one PR per repo on `gel/ci-trim` (ADR 0015):
+
+- A workflow that calls `flisk-sh/.github/.github/workflows/{ci,codeql,dependency-review}.yml` gains `paths-ignore` on `pull_request` for GEL's own files. Left alone when the same workflow runs the GEL guards, filters on `paths:`, or the default branch requires a check that this workflow reports, or CodeQL merge protection (a skipped run never reports it).
+- A workflow on `pull_request` without any `concurrency` gets `group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}` with `cancel-in-progress: true`, so only PR runs cancel each other. Left alone for reusable workflows and for PR activity where one run must not stop another (labels, close, edits).
+
 ## Do not add the deploy event by hand
 
 The `Ensure deploy event` workflow (`.github/workflows/deploy-event.yml`, `scripts/deploy-event.mjs`, text logic in `lib/deploy-event.mjs`) runs daily and on every change to those files. In every non-archived flisk-sh repo, each workflow that reads `secrets.CLOUDFLARE_API_TOKEN` and deploys after a merge (a `push` or `workflow_run` trigger) also runs on `repository_dispatch` `deploy-token-rotated`. flisk-sh/secrets sends that event after it stores a new token and waits for the deploy ([ADR-0028](https://github.com/flisk-sh/secrets/blob/main/docs/adr/0028-a-new-token-starts-its-deploy.md)). It opens one PR per repo on the branch `gel/deploy-event`, merged by the merge-green job.
@@ -65,9 +72,21 @@ The `Merge green agent PRs` workflow (`.github/workflows/merge-green.yml`, `scri
 It also merges the fleet jobs' pull requests (`FLEET` in `lib/merge-green.mjs`). A fleet job never arms `gh pr merge --auto`, and never force-updates a branch with a hand commit on it (`heldByHand` in `lib/fleet-pr.mjs`); `tests/fleet-pr.test.mjs` fails a job that does either.
 
 - A pull request that needs a person's decision is opened as a **draft**, or labelled `hold`.
-- It never merges `secrets`, or a pull request from a fork. It does merge `gel` and `.github`. An agent opens the pull request and leaves the merge to this job.
+- It never merges `secrets` or `ship` (`NO_APP_MERGE`: ship's ruleset `main: trusted people only` refuses the App, fleet pull requests included), or a pull request from a fork. It does merge `gel` and `.github`. An agent opens the pull request and leaves the merge to this job.
 - To merge at once instead of waiting for the schedule: `gh workflow run "Merge green agent PRs" -R flisk-sh/gel`.
 - `GEL_PAUSE` set to `1` stops it, as for the other fleet jobs.
+
+## Do not chase workflow startup failures by hand
+
+The `Alarm on workflow startup failures` workflow (`.github/workflows/startup-failures.yml`, `scripts/startup-failures.mjs`, logic in `lib/startup-failure.mjs`) runs daily. For every public, non-archived flisk-sh repo it lists the workflow runs of the last two days that ended as `startup_failure` (GitHub refused the workflow, so no job ran and no check went red) and raises one issue in flisk-sh/gel, `GEL workflow startup failure in <repo>`. The issue closes itself after two days without one.
+
+- The run's error annotation says why. Fix the cause (an Actions policy, a pin that does not resolve, permissions the caller does not grant), not the alarm.
+- It only reads other repos and writes issues here, with the workflow's own token.
+
+```bash
+gh workflow run "Alarm on workflow startup failures" -R flisk-sh/gel -f dry_run=true
+gh workflow run "Alarm on workflow startup failures" -R flisk-sh/gel -f only=readme-score
+```
 
 ## Default levels
 
@@ -131,4 +150,8 @@ The same `Open issues` run (`scripts/open-prs.mjs`, `lib/open-prs.mjs`) also wri
 
 ## Do not check or repair red default branches by hand
 
-The `Red default branches` workflow (hourly; `scripts/red-defaults.mjs`, `lib/red-defaults.mjs`) lists every repository whose default branch GitHub shows red (failed, timed out or cancelled check runs, failed commit statuses) on the `red-defaults` branch, and the cloud tasks "Flisk: fix red default branches" (four shards) open the fixes. A repository whose checks are still running is not counted as fixed. `red-defaults.md` there also names what no code change can clear: jobs GitHub does not start because of billing, and SonarCloud on private repositories. The list is turned by 8 every hour so a repository the fixer cannot fix does not starve the others.
+The `Red default branches` workflow (hourly; `scripts/red-defaults.mjs`, `lib/red-defaults.mjs`) lists every repository whose default branch GitHub shows red (failed, timed out or cancelled check runs, failed commit statuses) on the `red-defaults` branch, and the cloud tasks "Flisk: fix red default branches" (four shards) open the fixes. A repository whose checks are still running is not counted as fixed. A repository is left to an open pull request only when that one repairs its CI (a `claude/` branch titled `fix(ci)` or named `…-fix-main…`); an ordinary bug fix does not hold it back. `red-defaults.md` there also names what no code change can clear: jobs GitHub does not start because of billing, and SonarCloud on private repositories. The list is turned by 8 every hour so a repository the fixer cannot fix does not starve the others.
+
+## Do not fix Dependabot alerts by hand
+
+The `Fix Dependabot alerts` workflow (`.github/workflows/dependabot-alerts.yml`, `scripts/dependabot-alerts.mjs`, logic in `lib/dependabot-alerts.mjs`) runs three times a day. It moves each vulnerable package in an npm `package-lock.json` to its patched version, one PR per repo on the branch `gel/dependabot-alert`, merged by the merge-green job. The run log lists every alert it cannot fix, with the reason (bundled inside another package, no patch yet, not npm).
