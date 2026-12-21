@@ -4,10 +4,13 @@
       "repo": "flisk-sh/chat",
       "measure_secret": "FLISK_ANALYTICS_KEY",
       "endowment": {
-        "owned": "a chat with an answer, saved in this browser's history",
-        "given_at": "at the first answer, before any sign-in or payment",
-        "url": "https://analytics.flisk.si/api/endowment?site=chat.flisk.si&event=owned&days=30"
+        "url": "https://chat.flisk.si/",
+        "unit": "saved chats",
+        "count": "https://analytics.flisk.si/api/endowment?site=chat.flisk.si&event=owned&days=30"
       }
-    }
+    },
+    { "repo": "flisk-sh/grow", "endowment": { "url": "https://grow.flisk.si/" } },
+    { "repo": "flisk-sh/founder", "endowment": { "url": "https://founder.flisk.si/" } },
+    { "repo": "flisk-sh/pages", "endowment": { "unit": "pages by visitors", "count": "node scripts/endowment-count.mjs" } }
   ]
 }
