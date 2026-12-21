@@ -3,11 +3,12 @@ import { measure as measureFirstScreen } from "../lib/five-second-render.mjs";
 import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { execFileSync, execSync } from "node:child_process";
 import { resolve, join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadConfig, inputsReport, InputError } from "../lib/config.mjs";
 import { pickLane, lanePlan } from "../lib/lane.mjs";
 import { matchAny } from "../lib/glob.mjs";
 import { walk, readText } from "../lib/fs.mjs";
-import { NS_BRANCH, northStarArgs, publish as publishNorthStar } from "../lib/north-star-branch.mjs";
+import { NS_BRANCH, ENDOWMENT_BRANCH, northStarArgs, endowmentArgs, branchResult, fetchBranch, newerResult, publish as publishNorthStar } from "../lib/north-star-branch.mjs";
 import { GUARD_NAMES, WHOLE_TREE, loadGuard } from "../lib/guards.mjs";
 import { selftest } from "../lib/selftest.mjs";
 import { diffChanges, movedOnBase, baseReader, branchSubjects } from "../lib/diff.mjs";
@@ -39,6 +40,8 @@ import { measure as measureWorkers } from "../lib/worker-usage.mjs";
 import { run as productBrief, briefRows } from "../guards/product-brief/index.mjs";
 import { judge as judgeClicks, limits as clickLimits } from "../guards/click-map/index.mjs";
 import { measure as measureClicks } from "../lib/click-map.mjs";
+import { judge as judgeEndowment, limits as endowmentLimits } from "../guards/endowment/index.mjs";
+import { measure as measureEndowment, countUnits } from "../lib/endowment.mjs";
 import { gradeRepo } from "../lib/grades.mjs";
 import { runClosed, collapse } from "../lib/judge.mjs";
 import { plan as initPlan, apply as initApply } from "../lib/init.mjs";
@@ -377,7 +380,7 @@ async function main() {
     process.exit(verdict.pass ? 0 : 1);
   }
   if (cmd === "grade") {
-    // gel grade [--root .] [--now 2026-11-22] [--json]: the grade of each product check (click-map, ice-score, product-brief),
+    // gel grade [--root .] [--now 2026-11-22] [--json]: the grade of each product check (click-map, ice-score, product-brief, endowment),
     // bad < passed < good < high < super high, or "no grade" when the repo has nothing for that check. Exit 1 when one is bad.
     const g = gradeRepo(resolve(opt("root", ".")), { now: opt("now") });
     if (args.includes("--json")) console.log(JSON.stringify(g));
@@ -430,6 +433,42 @@ async function main() {
     }
     process.exit(v.problems.length ? 1 : 0);
   }
+  if (cmd === "endowment") {
+    // gel endowment [--url https://site/] [--type text] [--write docs/endowment.json] [--publish] [--root .] [--json]
+    // Does a visitor get something of their own, and keep it (lib/endowment.mjs)? docs/gel.json "endowment" says how to
+    // find out: "url" is visited logged out, "count" counts what visitors made. --url visits that page and counts nothing.
+    // --publish also pushes the result to the endowment branch, where the guard reads it: the scheduled workflow runs that.
+    const root = resolve(opt("root", "."));
+    const cfg = loadConfig(root);
+    const lim = endowmentLimits(cfg);
+    const publish = args.includes("--publish");
+    const url = opt("url") ?? cfg.endowment?.url;
+    const source = opt("url") ? undefined : cfg.endowment?.count;
+    if (!url && !source) { console.log("usage: gel endowment [--url https://site/] [--type text] [--write docs/endowment.json] [--publish] [--root .] [--json]\nwithout --url, docs/gel.json needs \"endowment.url\" or \"endowment.count\""); process.exit(2); }
+    if (publish && cfg.endowment == null) { console.log('docs/gel.json has no "endowment": see docs/endowment/README.md'); process.exit(2); }
+    const entries = [];
+    try {
+      if (url) entries.push(await measureEndowment({ url, type: opt("type") ?? cfg.endowment?.type }));
+      if (source) entries.push(await countUnits({ unit: cfg.endowment.unit, source, root, token: process.env.GEL_ENDOWMENT_TOKEN }));
+    } catch (err) { console.error(`endowment: ${String(err.message).replace(/[\r\n]+/g, " ")}`); process.exit(1); }
+    const text = JSON.stringify({ measuredAt: new Date().toISOString(), entries }, null, 1) + "\n";
+    // a relative --write is a path in the repo (--root), not in the folder gel was started from
+    const out = opt("write") != null ? resolve(root, opt("write")) : publish ? resolve(root, lim.resultFile) : undefined;
+    if (out) { mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, text); }
+    const said = entries.map((e) => "made" in e ? `${e.made} ${e.unit}${e.kept == null ? "" : `, ${e.kept} kept`}` : e.kept ? `"${e.typed}" is still there on the return visit (${e.kept})` : "nothing kept");
+    if (publish) {
+      const env = process.env;
+      const run = env.GITHUB_RUN_ID && env.GITHUB_REPOSITORY ? `\n\n${env.GITHUB_SERVER_URL ?? "https://github.com"}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}` : "";
+      const p = publishNorthStar(root, lim.resultFile, text, { branch: ENDOWMENT_BRANCH, message: `endowment: ${said.join("; ").replace(/[\r\n]+/g, " ")}${run}` });
+      console.error(`endowment: published ${p.commit.slice(0, 12)} to the ${ENDOWMENT_BRANCH} branch`);
+    }
+    const problems = entries.map(judgeEndowment);
+    const ok = problems.every((p) => !p);
+    if (args.includes("--json")) console.log(JSON.stringify({ ok, entries, problems: problems.filter(Boolean) }));
+    else entries.forEach((e, i) => console.log(`endowment: ${problems[i] ?? ("made" in e ? said[i] : `${e.page}: ${said[i]}`)}`));
+    process.exit(ok ? 0 : 1);
+  }
+
   if (cmd === "mcp-probe") {
     // gel mcp-probe --url https://host/mcp [--user-agent "..."] [--write docs/bench/mcp-probe.json] [--json]
     // Connect as a directory scanner does (server/discover, initialize, tools/list, every advertised list, GET). Exit 1 when a required step fails.
@@ -538,7 +577,7 @@ async function main() {
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, [`lane=${plan.lane}`, `lane_reason=${plan.reason}`, `scripts=${plan.scripts.join(" ")}`, `python_tests=${plan.pythonTests}`, `codeql=${plan.codeql}`].join("\n") + "\n");
     process.exit(0);
   }
-  if (cmd !== "run") { console.log("usage: gel init [--root .] [--mode block|report] [--strict] [--force] [--dry-run] | gel queue-ready [--root .] [--repo o/n | --snapshot queue.json] [--json] | gel five-second (--url u | --file f) [--write f] | gel click-map (--url u | --file f) [--merge] [--write f] | gel input-viewport (--url u | --file f) [--size WxH,..] [--write f] | gel worker-usage --account id [--day 1] [--tool-calls s=n,..] [--write f] | gel mcp-probe --url https://host/mcp [--write f] | gel north-star [--root .] [--measure] [--json] | gel brief [--root .] [--json] | gel llm-surface [--root .] [--write] [--json] | gel lane [--root .] [--base <sha>] [--min A|B|C] [--json] | gel verify [--root .] [--base <sha>] [--ctx ctx.json] | gel perf [--root .] [--ctx ctx.json] [--update-baseline] | gel run [--root .] [--base <sha>] [--ctx ctx.json] [--record gel-record.jsonl] | gel selftest [--json] | gel factory (<prs.json> | --repo o/n [--limit 100]) [--json] | gel promote <gel-record.jsonl ...> [--labels f] [--root .] [--write] [--json] | gel metrics <gel-record.jsonl ...> [--labels gel-labels.json] [--json] | gel eval [selftest|collect --repo o/n] [--only a,b] [--runs runs.json] [--baseline b.json] [--record f] [--strict] [--json] | gel meta <gel-record.jsonl ...> [--evals f] [--outcomes f] | gel meta selftest | gel fix install-ignore-scripts|frozen-install|docker-hardening|html-sanitization|vite-client-types|pinned-actions|sonar-patterns|crawl-trap|mcp-server [--root .] [--repo owner/name] [--max-files 15] [--json] | gel release-ctx --repo owner/name --tag v1.2.3 [--sha s] [--phase pre|post]"); process.exit(2); }
+  if (cmd !== "run") { console.log("usage: gel init [--root .] [--mode block|report] [--strict] [--force] [--dry-run] | gel queue-ready [--root .] [--repo o/n | --snapshot queue.json] [--json] | gel five-second (--url u | --file f) [--write f] | gel click-map (--url u | --file f) [--merge] [--write f] | gel endowment (--measure | --url u | --file f) [--owned-aged N --kept N] [--merge] [--write f] [--publish] | gel input-viewport (--url u | --file f) [--size WxH,..] [--write f] | gel worker-usage --account id [--day 1] [--tool-calls s=n,..] [--write f] | gel mcp-probe --url https://host/mcp [--write f] | gel north-star [--root .] [--measure] [--json] | gel brief [--root .] [--json] | gel llm-surface [--root .] [--write] [--json] | gel lane [--root .] [--base <sha>] [--min A|B|C] [--json] | gel verify [--root .] [--base <sha>] [--ctx ctx.json] | gel perf [--root .] [--ctx ctx.json] [--update-baseline] | gel run [--root .] [--base <sha>] [--ctx ctx.json] [--record gel-record.jsonl] | gel selftest [--json] | gel factory (<prs.json> | --repo o/n [--limit 100]) [--json] | gel promote <gel-record.jsonl ...> [--labels f] [--root .] [--write] [--json] | gel metrics <gel-record.jsonl ...> [--labels gel-labels.json] [--json] | gel eval [selftest|collect --repo o/n] [--only a,b] [--runs runs.json] [--baseline b.json] [--record f] [--strict] [--json] | gel meta <gel-record.jsonl ...> [--evals f] [--outcomes f] | gel meta selftest | gel fix install-ignore-scripts|frozen-install|docker-hardening|html-sanitization|vite-client-types|pinned-actions|sonar-patterns|crawl-trap|mcp-server [--root .] [--repo owner/name] [--max-files 15] [--json] | gel release-ctx --repo owner/name --tag v1.2.3 [--sha s] [--phase pre|post]"); process.exit(2); }
 
   const root = resolve(opt("root", "."));
   const cfg = loadConfig(root);
@@ -570,10 +609,12 @@ async function main() {
     // links can break in files that did not change, and a licence or a Dependabot config is absent from a diff, so these guards look at the whole tree
     const files = WHOLE_TREE.has(name) ? all : scope;
     const base = { root, files, ctx, cfg, changes, readBase };
-    // the north star is judged on the newest measurement: a scheduled run publishes it to the north-star branch
+    // the north star and endowment are judged on the newest measurement: a scheduled run publishes each to its own branch
     // runClosed: a guard that crashes fails instead of taking the whole run down, and repeated findings are dropped (lib/judge.mjs)
-    const res = await runClosed(guard, name === "north-star" ? northStarArgs(root, cfg, base, readText) : base);
-    results.push({ guard: name, level, pass: res.pass, findings: res.findings, ...(res.crashed ? { crashed: true } : {}) });
+    const newest = name === "north-star" ? northStarArgs : name === "endowment" ? endowmentArgs : null;
+    const res = await runClosed(guard, newest ? newest(root, cfg, base, readText) : base);
+    // a guard can turn one finding into a warning (risk-history, when the pull request has a test)
+    results.push({ guard: name, level: res.advisory && level === "block" ? "report" : level, pass: res.pass, findings: res.findings, ...(res.crashed ? { crashed: true } : {}) });
   }
   const blocked = results.filter((r) => !r.pass && r.level === "block");
   const record = {

@@ -28,6 +28,32 @@ jobs:
 
 A run that misses the target still publishes its number, then fails, so the red run says it missed.
 
+## Endowment
+
+The `endowment` guard (see [docs/endowment](endowment/README.md)) reads `docs/endowment.json`: the result of a real, logged-out visit of the landing page, stale after `max_age_days` (default 30). A scheduled run keeps it fresh. For the repos in [docs/endowment/pilots.json](endowment/pilots.json), the `Ensure endowment` workflow adds the config and this caller by pull request:
+
+```yaml
+name: Endowment
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: endowment
+  cancel-in-progress: false
+jobs:
+  measure:
+    permissions:
+      contents: write
+    uses: flisk-sh/gel/.github/workflows/endowment.yml@<40-char gel commit> # vX.Y.Z
+    with:
+      gel_ref: <same commit>
+```
+
+The run is `gel endowment --publish`. It pushes `docs/endowment.json` and one `history.jsonl` line to the `endowment` branch. The default branch stays untouched. A page that keeps nothing still publishes its visit, then the run fails.
+
 ## Run record
 
 Each run appends one JSON line to `gel-record.jsonl`: repo, commit, lane, each guard's result, its first 10 findings and the time. That record is how you decide to promote a guard.
@@ -85,7 +111,7 @@ The north star of the software factory: **human touch points per merged PR** (lo
 
 ## Keeping pins current
 
-`.github/workflows/bump-pins.yml` moves the GEL pin in every flisk-sh repo to the newest green `main` commit. It runs every 6 hours (waiting for gel's own selftest and GEL checks first), not on every push, so merges are batched. It opens one PR per repo on `gel/bump-pin` and turns on squash auto-merge, so the pin lands once the repo's required checks pass. Under `"mode": "block"`, guards new to a repo are listed as `"report"` so a bump never turns CI red by itself. Kill switch: the repository variable `GEL_PAUSE`. Details and manual runs: [AGENTS.md](../AGENTS.md).
+`.github/workflows/bump-pins.yml` moves the GEL pin in every flisk-sh repo to the newest green `main` commit: in `gel.yml` and, where the repo has them, in the `gel-fix.yml` and `endowment.yml` callers. It runs every 6 hours (waiting for gel's own selftest and GEL checks first), not on every push, so merges are batched. It opens one PR per repo on `gel/bump-pin` and turns on squash auto-merge, so the pin lands once the repo's required checks pass. Under `"mode": "block"`, guards new to a repo are listed as `"report"` so a bump never turns CI red by itself. Kill switch: the repository variable `GEL_PAUSE`. Details and manual runs: [AGENTS.md](../AGENTS.md).
 
 ## Nightly meta-eval
 

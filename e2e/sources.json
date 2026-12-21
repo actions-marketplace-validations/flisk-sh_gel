@@ -65,5 +65,5 @@
   { "id": "brief-high", "check": "product-brief", "expect": "high", "real": false, "why": "no real brief exists yet", "brief": { "met": 5 } },
   { "id": "brief-super-high", "check": "product-brief", "expect": "super high", "real": false, "why": "no real brief exists yet", "brief": { "met": 6 } },
   { "id": "brief-six-met-but-old", "check": "product-brief", "expect": "high", "real": false, "why": "no real brief exists yet: all six met, but numbers 20 days old stop it at high", "brief": { "met": 6, "ageDays": 20 } }
- ]
+]
 }
