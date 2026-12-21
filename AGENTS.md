@@ -5,10 +5,8 @@
 Every flisk-sh repo pins GEL to a commit SHA in `.github/workflows/gel.yml`. The `Bump GEL pins` workflow (`.github/workflows/bump-pins.yml`, `scripts/bump-pins.mjs`) moves them for you:
 
 - It runs every 6 hours, so merges are batched (a wave per push filled the org's runners); to move pins sooner, run `gh workflow run bump-pins.yml`. It waits for gel's own `selftest` and `GEL guards` checks on the new commit, then opens or updates one PR per repo on the branch `gel/bump-pin`.
-- Each PR has squash auto-merge switched on, so it lands once that repo's required checks pass. If a repo has "Allow auto-merge" off, the script turns the setting on for it and retries. A repo where GitHub still refuses (a private repo on a plan without the feature) is logged as `manual` in the run summary.
-- Every run also heals the open bump PRs: it turns on auto-merge on any that lack it and re-runs checks that were cancelled (a busy org cancels queued runs, and a cancelled required check blocks auto-merge for good). A check that failed is left alone: it is a real finding in that repo.
-- One run opens or moves at most 25 PRs (`--max N`, `--max all` for no cap); the daily run and the next push continue where it left off. A repo whose bump PR is already on the target with auto-merge on is skipped and does not count against the cap.
-- Where auto-merge cannot be turned on even after the setting retry, the script merges the bump PR directly once every check on its head commit is green and it has no conflict. The run summary lists those repos under "Merged directly where auto-merge is unavailable".
+- The merge-green job merges each PR once every check on it passed (below). Every run of the bump job also heals the open bump PRs: it takes off auto-merge an earlier run armed and re-runs checks that were cancelled.
+- One run opens or moves at most 25 PRs (`--max N`, `--max all` for no cap); the daily run and the next push continue where it left off. A repo whose bump PR is already on the target is skipped and does not count against the cap.
 - In a repo with `"mode": "block"`, guards new to it are listed in `docs/gel.json` as `"report"`, so a bump does not turn CI red by itself. The same holds when `mode` comes from the caller's `with:` inputs.
 
 To bump now, dispatch the workflow instead of opening PRs yourself:
@@ -31,10 +29,10 @@ Set the repository variable `GEL_PAUSE` to `1` to stop it.
 
 ## Do not commit MCP bench files by hand
 
-`bench/mcp-probe.json` and `bench/worker-usage.json` in a repo with an MCP server go stale after 7 days. The `Refresh MCP bench files` workflow (`.github/workflows/bench-refresh.yml`, `scripts/bench-refresh.mjs`) measures every repo whose `docs/gel.json` names `"mcp_server": {"url"}` each Monday and Thursday, and opens one self-merging PR per repo on the branch `gel/bench-refresh`. A new MCP repo needs only that `mcp_server.url`; if its `/mcp` needs a key, add the server to `mcpProbeKeys` in flisk-sh/secrets.
+`docs/bench/mcp-probe.json` and `docs/bench/worker-usage.json` in a repo with an MCP server go stale after 7 days. The `Refresh MCP bench files` workflow (`.github/workflows/bench-refresh.yml`, `scripts/bench-refresh.mjs`) measures every repo whose `docs/gel.json` names `"mcp_server": {"url"}` each Monday and Thursday, and opens one PR per repo on the branch `gel/bench-refresh`, which the merge-green job merges. A new MCP repo needs only that `mcp_server.url`; if its `/mcp` needs a key, add the server to `mcpProbeKeys` in flisk-sh/secrets.
 ## Do not add CODEOWNERS by hand
 
-The `Ensure reviewers CODEOWNERS` workflow (`.github/workflows/codeowners.yml`, `scripts/codeowners.mjs`, text logic in `lib/codeowners.mjs`) runs daily. In every public, non-archived flisk-sh repo that runs GEL, it makes `@flisk-sh/reviewers` a code owner, so GitHub asks that team to review each new PR. It opens one PR per repo on the branch `gel/codeowners`, with auto-merge on.
+The `Ensure reviewers CODEOWNERS` workflow (`.github/workflows/codeowners.yml`, `scripts/codeowners.mjs`, text logic in `lib/codeowners.mjs`) runs daily. In every public, non-archived flisk-sh repo that runs GEL, it makes `@flisk-sh/reviewers` a code owner, so GitHub asks that team to review each new PR. It opens one PR per repo on the branch `gel/codeowners`, merged by the merge-green job.
 
 - Every CODEOWNERS rule that names owners gets the team, and a `*` rule is added if there is none (the last matching line wins). Rules with no owners stay unowned.
 - A repo where the team has no write access is skipped, because GitHub ignores such an owner. The run log lists those repos. Giving the team access is a person's decision; the next run picks the repo up.
@@ -45,26 +43,35 @@ gh workflow run "Ensure reviewers CODEOWNERS" -R flisk-sh/gel -f dry_run=true   
 gh workflow run "Ensure reviewers CODEOWNERS" -R flisk-sh/gel -f only=fleet     # some repos
 ```
 
+## Do not add a deploy workflow by hand
+
+The `Ensure deploy workflow` workflow (`.github/workflows/deploy-workflow.yml`, `scripts/deploy-workflow.mjs`, rules in `lib/deploy-workflow.mjs`) runs daily. Every public Worker repository without a deploy gets a caller of flisk-sh/.github `deploy-worker.yml` in a self-merging PR, at most 5 a run; flisk-sh/secrets then supplies the token.
+
+- A repository is left alone when an automatic release could do harm: no custom domain that answers 200, no tests `bun test` finds, packages to install, `migrations/`, a `schema.sql` that is not safe to run again, or a writer who cannot push to flisk-sh/gel. The log says which.
+- To keep a repository deploying by hand, close its PR or add `.github/no-auto-deploy`.
+
 ## Do not add the deploy event by hand
 
-The `Ensure deploy event` workflow (`.github/workflows/deploy-event.yml`, `scripts/deploy-event.mjs`, text logic in `lib/deploy-event.mjs`) runs daily and on every change to those files. In every non-archived flisk-sh repo, each workflow that reads `secrets.CLOUDFLARE_API_TOKEN` and deploys after a merge (a `push` or `workflow_run` trigger) also runs on `repository_dispatch` `deploy-token-rotated`. flisk-sh/secrets sends that event after it stores a new token and waits for the deploy ([ADR-0028](https://github.com/flisk-sh/secrets/blob/main/docs/adr/0028-a-new-token-starts-its-deploy.md)). It opens one PR per repo on the branch `gel/deploy-event`, with auto-merge on.
+The `Ensure deploy event` workflow (`.github/workflows/deploy-event.yml`, `scripts/deploy-event.mjs`, text logic in `lib/deploy-event.mjs`) runs daily and on every change to those files. In every non-archived flisk-sh repo, each workflow that reads `secrets.CLOUDFLARE_API_TOKEN` and deploys after a merge (a `push` or `workflow_run` trigger) also runs on `repository_dispatch` `deploy-token-rotated`. flisk-sh/secrets sends that event after it stores a new token and waits for the deploy ([ADR-0028](https://github.com/flisk-sh/secrets/blob/main/docs/adr/0028-a-new-token-starts-its-deploy.md)). It opens one PR per repo on the branch `gel/deploy-event`, merged by the merge-green job.
 
 - The event deploys the way a manual run does: each `github.event_name == 'workflow_dispatch'` condition also accepts it (`'push'` where the workflow has no manual run).
 - Shell tests of the event name stay as they are, so the event takes the path a push takes (for example a check that the commit passed CI).
 - A green rotation run whose deploy job was skipped is red in flisk-sh/secrets, so a condition this rewrite missed shows up there.
 
-## Do not merge agent pull requests by hand
+## Do not merge agent or fleet pull requests by hand
 
 The `Merge green agent PRs` workflow (`.github/workflows/merge-green.yml`, `scripts/merge-green.mjs`, rules in `lib/merge-green.mjs`) squash merges `claude/*` pull requests across flisk-sh once every check passed. Never ask a person to merge one.
 
+It also merges the fleet jobs' pull requests (`FLEET` in `lib/merge-green.mjs`). A fleet job never arms `gh pr merge --auto`, and never force-updates a branch with a hand commit on it (`heldByHand` in `lib/fleet-pr.mjs`); `tests/fleet-pr.test.mjs` fails a job that does either.
+
 - A pull request that needs a person's decision is opened as a **draft**, or labelled `hold`.
-- It never merges `secrets`, `gel` or `.github`, or a pull request from a fork.
+- It never merges `secrets`, or a pull request from a fork. It does merge `gel` and `.github`. An agent opens the pull request and leaves the merge to this job.
 - To merge at once instead of waiting for the schedule: `gh workflow run "Merge green agent PRs" -R flisk-sh/gel`.
 - `GEL_PAUSE` set to `1` stops it, as for the other fleet jobs.
 
 ## Default levels
 
-With no `mode` in `docs/gel.json`, `secret-scan`, `conflict-markers`, `public-env-secrets`, `pinned-actions`, `workflow-permissions` and `legal-pages` block (`DEFAULT_BLOCK` in `lib/config.mjs`). Every other guard reports. A repo opts out per guard with `"report"` or `"off"`.
+With no `mode` in `docs/gel.json`, `secret-scan`, `conflict-markers`, `public-env-secrets`, `pinned-actions`, `workflow-permissions`, `legal-pages` and `shared-ci` block (`DEFAULT_BLOCK` in `lib/config.mjs`). Every other guard reports. A repo opts out per guard with `"report"` or `"off"`.
 
 ## Adding a guard
 
@@ -82,13 +89,42 @@ node bin/gel.mjs selftest --json > scores.json
 
 Run the tests with real Node and check `node --version` first: in some environments the `node` on PATH is Bun.
 
+## Do not edit the required checks on GitHub
+
+`Ruleset watch` (`scripts/ruleset-watch.mjs`, `lib/ruleset-watch.mjs`) runs hourly and after every GEL dogfood run. It puts back the required checks of gel, secrets and .github when a ruleset lost them. To change what a branch requires, change `WATCH` in `lib/ruleset-watch.mjs` in a pull request. It writes with the flisk-gel App (Administration: write).
+
 ## Do not add rollback to a deploy by hand
 
-The `Ensure safe deploy` workflow (`.github/workflows/safe-deploy.yml`, `scripts/safe-deploy.mjs`, text logic in `lib/safe-deploy.mjs`) runs daily and on every change to those files. In every non-archived flisk-sh repo, the step that runs `wrangler deploy` goes through `flisk-sh/.github/actions/safe-deploy`, which checks the live site and rolls the Worker back when the deploy broke it ([ADR-0001](https://github.com/flisk-sh/.github/blob/main/docs/adr/0001-release-and-rollback.md)). One PR per repo on the branch `gel/safe-deploy`, merged when green.
+The `Ensure safe deploy` workflow (`.github/workflows/safe-deploy.yml`, `scripts/safe-deploy.mjs`, text logic in `lib/safe-deploy.mjs`) runs daily and on every change to those files. In every non-archived flisk-sh repo, the step that runs `wrangler deploy` goes through `flisk-sh/.github/actions/safe-deploy`, which checks the live site and rolls the Worker back when the deploy broke it. The action is pinned to the commit that last changed it, and the job moves the pin ([ADR-0001](https://github.com/flisk-sh/.github/blob/main/docs/adr/0001-release-and-rollback.md)). One PR per repo on the branch `gel/safe-deploy`, merged only when every check on it is green. The job runs every 6 hours and fails when a repo it covers cannot deploy.
 
 - It leaves a deploy alone, and says why in the run log, when it picks an environment or config, when several steps deploy, when the config names no custom domain, or when that address does not answer 200.
 - A `# safe-deploy: off` comment in a workflow keeps it out.
+- An open PR with a commit the job did not make is left alone and logged, so a fix pushed by hand stays.
+- The pin carries a `# vN (+sha)` comment naming the newest release, which some repos' pin checks require.
 
 ```bash
 gh workflow run "Ensure safe deploy" -R flisk-sh/gel -f dry_run=true   # report only
 ```
+
+## Do not close rejected autofix pull requests by hand
+
+`scripts/autofix.mjs` builds a PR with requested changes again with today's rules, asks that reviewer to review it again, and closes it when nothing is left to change. A change to `lib/fix*.mjs` or `scripts/autofix.mjs` on `main` runs the `Autofix` workflow at once. A review the rules cannot answer raises the stuck issue in this repo: fix the rule.
+
+## Do not work through the issue backlog by hand
+
+The `Open issues` workflow (`.github/workflows/open-issues.yml`, `scripts/open-issues.mjs`, ranking in `lib/open-issues.mjs`) runs every 3 hours. It lists the open issues of every public, non-archived flisk-sh repository that an agent can work on, and publishes them as `open-issues.json` (the queue per repository, lowest priority number first, at most 20 each) and `open-issues.md` (the report) on this repository's `open-issues` branch. The cloud tasks "Flisk: close open issues" read that file, open a pull request that says `Closes #N` in the repository, and the merge-green job merges it once every check passed.
+
+- Left out: pull requests, `Find 10 bugs` hunts, issues an open `claude/` pull request already closes, issues labelled `hold`, `needs-info`, `needs: owner decision`, `blocked: external`, `wontfix`, `duplicate`, `invalid` or `question`, private repositories, and flisk-sh/secrets (its own task).
+- A `Find N bugs` hunt is not a bug. Once ten issues say `Found in bug hunt #<its number>`, it is listed under `hunts` and the cloud task closes it with a comment.
+- To stop an issue being worked on, label it `hold`.
+
+```bash
+gh workflow run "Open issues" -R flisk-sh/gel    # list now
+```
+
+## Do not review or unstick pull requests by hand
+
+The same `Open issues` run (`scripts/open-prs.mjs`, `lib/open-prs.mjs`) also writes `open-prs.json` and `open-prs.md` to the `open-issues` branch: the open pull requests of every public repository that need an agent, each with its kind (`contributor`, `dependabot`, `gel`, `own`), failing checks, merge state and size. The merge-green job never merges a fork, so outside contributors' pull requests wait for the cloud task "Flisk: review and merge contributor PRs". The task "Flisk: unstick our own PRs" takes our own and bot pull requests that sat a day without merging (red checks, conflicts, Dependabot majors).
+
+- Contributor PRs are merged with a merge commit (their commits stay theirs; never a squash) only when every check passed, the diff is small and touches no workflow, dependency, lock file, install script or credential, and an agent read all of it as data. Otherwise the task asks the contributor once (the comment carries `<!-- pr-agent: asked -->`) and closes the pull request with thanks after 14 days without a new commit.
+- To keep a pull request out of this, label it `hold`.

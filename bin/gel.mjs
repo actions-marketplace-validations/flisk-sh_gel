@@ -27,6 +27,7 @@ import { fixCheckout } from "../lib/fix-checkout.mjs";
 import { fixPermissions } from "../lib/fix-permissions.mjs";
 import { fixMcp } from "../lib/fix-mcp.mjs";
 import { fixCodeScan } from "../lib/fix-codescan.mjs";
+import { syncDriftedLocks, keepSynced } from "../lib/lock-sync.mjs";
 import { probe as mcpProbe } from "../lib/mcp-probe.mjs";
 import { FIXER_NAMES, isFixer, outsideOf } from "../lib/fixers.mjs";
 import { collectRelease } from "../lib/release-ctx.mjs";
@@ -53,7 +54,7 @@ const opt = (k, d) => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i
 function changedFiles(root, base) {
   if (!base || /^0+$/.test(base)) return null;
   try {
-    return execFileSync("git", ["diff", "--name-only", "--diff-filter=d", `${base}...HEAD`], { cwd: root, encoding: "utf8" }).split("\n").filter(Boolean);
+    return execFileSync("git", ["diff", "--name-only", "--diff-filter=d", `${base}...HEAD`], { cwd: root, encoding: "utf8" }).split("\n").filter(Boolean); // NOSONAR S4036: runs the git or gh the user has on PATH, like any CLI
   } catch { return null; }
 }
 
@@ -115,12 +116,16 @@ async function fixSonarPatterns(root) {
 }
 
 // gel fix mcp-server: probe again when the probe is missing or stale, drop advertised lists nothing answers, and have a model
+// git by a fixed path, not by PATH (S4036)
+const GIT_BIN = ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"].find((p) => existsSync(p)) ?? "/usr/bin/git";
 // write missing tool titles, short descriptions and annotations (lib/fix-mcp.mjs). The guards score the result.
 async function fixMcpServer(root) {
   const cfg = loadConfig(root);
   const files = walk(root).filter((f) => !matchAny(cfg.ignore, f));
   const before = await scanTree(root);
   const res = await fixMcp(root, { cfg, files });
+  // the guards read tracked files: a probe file the fix just wrote has to be visible to the after-score
+  if (res.files.length) try { execFileSync(GIT_BIN, ["-C", root, "add", "-N", "--", ...res.files], { stdio: "ignore" }); } catch {}
   const after = await scanTree(root);
   const counts = (s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v.count]));
   const worse = Object.keys(after).filter((k) => after[k].count > (before[k]?.count ?? 0));
@@ -145,16 +150,19 @@ async function fix() {
   // the repo's own owner is trusted (its actions may stay on a tag), as in CI, so the fixer needs to know the repo
   if (!process.env.GITHUB_REPOSITORY) {
     const repo = opt("repo") ?? (() => {
-      try { return execFileSync("git", ["remote", "get-url", "origin"], { cwd: root, encoding: "utf8" }).trim().match(/github\.com[:/]([^/]+\/[^/.]+?)(?:\.git)?$/)?.[1]; } catch { return undefined; }
+      try { return execFileSync("git", ["remote", "get-url", "origin"], { cwd: root, encoding: "utf8" }).trim().match(/github\.com[:/]([^/]+\/[^/.]+?)(?:\.git)?$/)?.[1]; } catch { return undefined; } // NOSONAR S4036: runs the git or gh the user has on PATH, like any CLI
     })();
     if (!repo) { console.log("gel fix: pass --repo owner/name (no GitHub origin found)"); process.exit(2); }
     process.env.GITHUB_REPOSITORY = repo;
   }
   if (what === "directory-policy" && args.includes("--regenerate")) syncGenerated(root);
   const before = await scanTree(root);
-  const CODESCAN = ["install-ignore-scripts", "frozen-install", "docker-hardening", "html-sanitization"];
+  const CODESCAN = ["install-ignore-scripts", "frozen-install", "docker-hardening", "html-sanitization", "curl-https-only", "shell-install-scripts", "vite-client-types"];
+  const installFix = what === "frozen-install" || what === "install-ignore-scripts";
+  const synced = installFix ? syncDriftedLocks(root, walk(root)) : [];
   let res = CODESCAN.includes(what) ? fixCodeScan(what, root, before[what]?.findings ?? [], walk(root)) : what === "privacy-page" ? fixPrivacyPage(root, before[what]?.findings ?? []) : what === "directory-policy" ? fixDirectoryPolicy(root, before[what]?.findings ?? []) : what === "crawl-trap" ? fixCrawlTrap(root, before[what]?.findings ?? []) : what === "workflow-job-permissions" ? fixPermissions(root, before[what]?.findings ?? []) : what === "workflow-checkout-safety" ? fixCheckout(root, before[what]?.findings ?? []) : fixPinned(root, before[what]?.findings ?? [], lsRemoteResolver());
   if (what === "directory-policy" && args.includes("--regenerate")) res = regenerate(root, res);
+  if (installFix) res.files = [...res.files, ...keepSynced(root, synced, res.fixed)];
   if (what === "crawl-trap" || what === "directory-policy" || what === "workflow-checkout-safety" || what === "privacy-page" || what === "workflow-job-permissions" || CODESCAN.includes(what)) res.pinned = res.fixed;
   const after = await scanTree(root);
   const counts = (s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v.count]));
@@ -202,7 +210,7 @@ async function main() {
     const r = perf({ root, cfg, log });
     if (args.includes("--update-baseline")) {
       if (r.value === null) { console.log(`gel perf: the benchmark gave no number (exit ${r.exit}): ${r.tail}`); process.exit(1); }
-      const file = join(root, cfg.perf_budget.baseline ?? "bench/perf-baseline.json");
+      const file = join(root, cfg.perf_budget.baseline ?? "docs/bench/perf-baseline.json");
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, JSON.stringify({ value: r.value, unit: r.unit, measuredAt: new Date().toISOString(), command: r.command }, null, 2) + "\n");
       console.log(`gel perf: baseline ${r.value}${r.unit ?? ""} written to ${file}`);
@@ -385,10 +393,10 @@ async function main() {
     process.exit(p.ok ? 0 : 1);
   }
   if (cmd === "input-viewport") {
-    // gel input-viewport (--url https://site | --file index.html) [--size 375x667,320x568] [--cookie 'a=b'] [--write bench/input-viewport.json] [--json]
+    // gel input-viewport (--url https://site | --file index.html) [--size 375x667,320x568] [--cookie 'a=b'] [--write docs/bench/input-viewport.json] [--json]
     // Measures where the first visible input or textarea sits at phone sizes (headless Chrome). Exit 1 when it ends below the first screen.
     const target = opt("url") ? { url: opt("url") } : opt("file") ? { file: opt("file") } : null;
-    if (!target) { console.log("usage: gel input-viewport (--url https://site | --file index.html) [--size 375x667,320x568] [--cookie 'a=b'] [--write bench/input-viewport.json] [--json]"); process.exit(2); }
+    if (!target) { console.log("usage: gel input-viewport (--url https://site | --file index.html) [--size 375x667,320x568] [--cookie 'a=b'] [--write docs/bench/input-viewport.json] [--json]"); process.exit(2); }
     const entries = [];
     for (const sz of opt("size", "375x667,320x568").split(",")) {
       const [width, height] = sz.split("x").map(Number);
@@ -423,9 +431,9 @@ async function main() {
     process.exit(v.problems.length ? 1 : 0);
   }
   if (cmd === "mcp-probe") {
-    // gel mcp-probe --url https://host/mcp [--user-agent "..."] [--write bench/mcp-probe.json] [--json]
+    // gel mcp-probe --url https://host/mcp [--user-agent "..."] [--write docs/bench/mcp-probe.json] [--json]
     // Connect as a directory scanner does (server/discover, initialize, tools/list, every advertised list, GET). Exit 1 when a required step fails.
-    if (!opt("url")) { console.log("usage: gel mcp-probe --url https://host/mcp [--user-agent ua] [--write bench/mcp-probe.json] [--json]"); process.exit(2); }
+    if (!opt("url")) { console.log("usage: gel mcp-probe --url https://host/mcp [--user-agent ua] [--write docs/bench/mcp-probe.json] [--json]"); process.exit(2); }
     let result;
     try { result = await mcpProbe({ url: opt("url"), ...(opt("user-agent") ? { userAgent: opt("user-agent") } : {}) }); } catch (e) { console.error(`gel mcp-probe: ${e.message}`); process.exit(2); }
     if (opt("write")) { mkdirSync(dirname(resolve(opt("write"))), { recursive: true }); writeFileSync(resolve(opt("write")), JSON.stringify(result, null, 1) + "\n"); }
@@ -437,9 +445,9 @@ async function main() {
     process.exit(result.ok ? 0 : 1);
   }
   if (cmd === "worker-usage") {
-    // gel worker-usage --account <id> [--day 1] [--limit 100000] [--tool-calls citable=100,flisk-tools=40] [--write bench/worker-usage.json] [--json]
+    // gel worker-usage --account <id> [--day 1] [--limit 100000] [--tool-calls citable=100,flisk-tools=40] [--write docs/bench/worker-usage.json] [--json]
     // Requests per Worker script for one UTC day (default yesterday) from Cloudflare analytics. Exit 1 when one script or the account crosses the free-plan budget.
-    if (!opt("account")) { console.log("usage: gel worker-usage --account <id> [--day 1] [--limit 100000] [--tool-calls script=n,..] [--write bench/worker-usage.json] [--json] (CLOUDFLARE_API_TOKEN)"); process.exit(2); }
+    if (!opt("account")) { console.log("usage: gel worker-usage --account <id> [--day 1] [--limit 100000] [--tool-calls script=n,..] [--write docs/bench/worker-usage.json] [--json] (CLOUDFLARE_API_TOKEN)"); process.exit(2); }
     const toolCalls = Object.fromEntries((opt("tool-calls", "") || "").split(",").filter(Boolean).map((p) => { const [k, v] = p.split("="); return [k, Number(v)]; }));
     let result;
     try { result = await measureWorkers({ account: opt("account"), dayOffset: Number(opt("day", "1")), dailyLimit: Number(opt("limit", "100000")), toolCalls }); } catch (e) { console.error(`gel worker-usage: ${e.message}`); process.exit(2); }
@@ -450,9 +458,9 @@ async function main() {
     process.exit(result.scripts.some((s) => s.requests / result.dailyLimit > 0.25) || total / result.dailyLimit > 0.6 ? 1 : 0);
   }
   if (cmd === "five-second") {
-    // gel five-second (--url https://site | --file index.html) [--size 375x812] [--merge] [--write bench/five-second.json] [--json]
+    // gel five-second (--url https://site | --file index.html) [--size 375x812] [--merge] [--write docs/bench/five-second.json] [--json]
     const target = opt("url") ?? opt("file");
-    if (!target) { console.log("usage: gel five-second (--url https://site | --file index.html) [--size 375x812] [--merge] [--write bench/five-second.json] [--json]"); process.exit(2); }
+    if (!target) { console.log("usage: gel five-second (--url https://site | --file index.html) [--size 375x812] [--merge] [--write docs/bench/five-second.json] [--json]"); process.exit(2); }
     const e = await measureFirstScreen({ url: opt("url"), file: opt("file"), size: opt("size", "375x812") });
     const out = opt("write");
     let entries = [e];
@@ -530,7 +538,7 @@ async function main() {
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, [`lane=${plan.lane}`, `lane_reason=${plan.reason}`, `scripts=${plan.scripts.join(" ")}`, `python_tests=${plan.pythonTests}`, `codeql=${plan.codeql}`].join("\n") + "\n");
     process.exit(0);
   }
-  if (cmd !== "run") { console.log("usage: gel init [--root .] [--mode block|report] [--strict] [--force] [--dry-run] | gel queue-ready [--root .] [--repo o/n | --snapshot queue.json] [--json] | gel five-second (--url u | --file f) [--write f] | gel click-map (--url u | --file f) [--merge] [--write f] | gel input-viewport (--url u | --file f) [--size WxH,..] [--write f] | gel worker-usage --account id [--day 1] [--tool-calls s=n,..] [--write f] | gel mcp-probe --url https://host/mcp [--write f] | gel north-star [--root .] [--measure] [--json] | gel brief [--root .] [--json] | gel llm-surface [--root .] [--write] [--json] | gel lane [--root .] [--base <sha>] [--min A|B|C] [--json] | gel verify [--root .] [--base <sha>] [--ctx ctx.json] | gel perf [--root .] [--ctx ctx.json] [--update-baseline] | gel run [--root .] [--base <sha>] [--ctx ctx.json] [--record gel-record.jsonl] | gel selftest [--json] | gel factory (<prs.json> | --repo o/n [--limit 100]) [--json] | gel promote <gel-record.jsonl ...> [--labels f] [--root .] [--write] [--json] | gel metrics <gel-record.jsonl ...> [--labels gel-labels.json] [--json] | gel eval [selftest|collect --repo o/n] [--only a,b] [--runs runs.json] [--baseline b.json] [--record f] [--strict] [--json] | gel meta <gel-record.jsonl ...> [--evals f] [--outcomes f] | gel meta selftest | gel fix install-ignore-scripts|frozen-install|docker-hardening|html-sanitization|pinned-actions|sonar-patterns|crawl-trap|mcp-server [--root .] [--repo owner/name] [--max-files 15] [--json] | gel release-ctx --repo owner/name --tag v1.2.3 [--sha s] [--phase pre|post]"); process.exit(2); }
+  if (cmd !== "run") { console.log("usage: gel init [--root .] [--mode block|report] [--strict] [--force] [--dry-run] | gel queue-ready [--root .] [--repo o/n | --snapshot queue.json] [--json] | gel five-second (--url u | --file f) [--write f] | gel click-map (--url u | --file f) [--merge] [--write f] | gel input-viewport (--url u | --file f) [--size WxH,..] [--write f] | gel worker-usage --account id [--day 1] [--tool-calls s=n,..] [--write f] | gel mcp-probe --url https://host/mcp [--write f] | gel north-star [--root .] [--measure] [--json] | gel brief [--root .] [--json] | gel llm-surface [--root .] [--write] [--json] | gel lane [--root .] [--base <sha>] [--min A|B|C] [--json] | gel verify [--root .] [--base <sha>] [--ctx ctx.json] | gel perf [--root .] [--ctx ctx.json] [--update-baseline] | gel run [--root .] [--base <sha>] [--ctx ctx.json] [--record gel-record.jsonl] | gel selftest [--json] | gel factory (<prs.json> | --repo o/n [--limit 100]) [--json] | gel promote <gel-record.jsonl ...> [--labels f] [--root .] [--write] [--json] | gel metrics <gel-record.jsonl ...> [--labels gel-labels.json] [--json] | gel eval [selftest|collect --repo o/n] [--only a,b] [--runs runs.json] [--baseline b.json] [--record f] [--strict] [--json] | gel meta <gel-record.jsonl ...> [--evals f] [--outcomes f] | gel meta selftest | gel fix install-ignore-scripts|frozen-install|docker-hardening|html-sanitization|vite-client-types|pinned-actions|sonar-patterns|crawl-trap|mcp-server [--root .] [--repo owner/name] [--max-files 15] [--json] | gel release-ctx --repo owner/name --tag v1.2.3 [--sha s] [--phase pre|post]"); process.exit(2); }
 
   const root = resolve(opt("root", "."));
   const cfg = loadConfig(root);
@@ -539,6 +547,8 @@ async function main() {
   const scope = (changed ?? all).filter((f) => existsSync(resolve(root, f)) && !matchAny(cfg.ignore, f));
   const { lane, reason } = pickLane(changed ?? all, { laneC: cfg.laneC ?? undefined, laneA: cfg.laneA ?? undefined });
   const ctx = opt("ctx") && existsSync(opt("ctx")) ? JSON.parse(readFileSync(opt("ctx"), "utf8")) : {};
+  // shared-ci judges the org's own repos only, so it needs to know which repo this is
+  if (ctx.repo === undefined && process.env.GITHUB_REPOSITORY) ctx.repo = process.env.GITHUB_REPOSITORY;
   // before-and-after guards (migrations, API specs) see what this branch changed; a scan of the whole tree has no "before"
   const changes = changed ? diffChanges(root, opt("base"))?.filter((c) => !matchAny(cfg.ignore, c.from ?? c.file)) ?? null : null;
   const readBase = changes ? baseReader(root, opt("base")) : null;
@@ -546,7 +556,7 @@ async function main() {
   if (changed && ctx.baseMoved === undefined) { const moved = movedOnBase(root, opt("base")); if (moved) ctx.baseMoved = moved; }
 
   // risk-history reads what git remembers about the files this pull request changes (pull requests only)
-  if (changes && (cfg.guards["risk-history"] !== "off" || cfg.guards["repeat-fix"] !== "off") && ctx.history === undefined) ctx.history = collectHistory(root);
+  if (changes && (cfg.guards["risk-history"] !== "off" || cfg.guards["repeat-fix"] !== "off") && ctx.history === undefined) ctx.history = collectHistory(root, { base: opt("base") });
 
   // repeat-fix reads the commit subjects of this pull request (pull requests only)
   if (changes && cfg.guards["repeat-fix"] !== "off" && ctx.subjects === undefined) { const subjects = branchSubjects(root, opt("base")); if (subjects) ctx.subjects = subjects; }
@@ -583,7 +593,7 @@ async function main() {
   };
   if (opt("record")) appendFileSync(opt("record"), JSON.stringify(record) + "\n");
 
-  const lines = [`## GEL  lane ${lane}`, `${reason}${lane === "C" ? ". A person approves this one." : ""}`, "", ...(cfg.inputs ? [...inputsReport(cfg.inputs), ""] : []), "| Guard | Level | Result |", "| --- | --- | --- |"];
+  const lines = [`## GEL  lane ${lane}`, `${reason}${lane === "C" ? ". Sensitive change." : ""}`, "", ...(cfg.inputs ? [...inputsReport(cfg.inputs), ""] : []), "| Guard | Level | Result |", "| --- | --- | --- |"];
   for (const r of results) lines.push(`| ${r.guard} | ${r.level} | ${r.pass ? "pass" : `${r.findings.length} finding(s)`} |`);
   for (const r of results.filter((x) => !x.pass)) {
     lines.push("", `### ${r.guard}`);

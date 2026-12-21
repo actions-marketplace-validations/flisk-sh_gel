@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Real pull requests: how often does a PR say "all tests pass" while a check on its last commit is red?
 // Runs the done-without-green guard on public PRs found by GitHub search. Needs `gh` signed in.
-//   node bench/claims.mjs [--query '"all tests pass"'] [--since 2026-10-01] [--limit 100]
+//   node docs/bench/claims.mjs [--query '"all tests pass"'] [--since 2026-10-01] [--limit 100]
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadGuard } from "../lib/guards.mjs";
+import { loadGuard } from "../../lib/guards.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -15,7 +15,7 @@ const QUERIES = opt("query", '"all tests pass"|"all checks pass"|"ready to merge
 const SINCE = opt("since", "2026-10-01");
 const UNTIL = opt("until", "2026-11-09"); // a week back, so checks have finished
 const LIMIT = Number(opt("limit", "100"));
-const gh = (path) => JSON.parse(execFileSync("gh", ["api", "-H", "Accept: application/vnd.github+json", path], { encoding: "utf8", maxBuffer: 1 << 26 }));
+const gh = (path) => JSON.parse(execFileSync("gh", ["api", "-H", "Accept: application/vnd.github+json", path], { encoding: "utf8", maxBuffer: 1 << 26 })); // NOSONAR S4036: runs the git or gh the user has on PATH, like any CLI
 
 const guard = await loadGuard("done-without-green");
 const seen = new Set();

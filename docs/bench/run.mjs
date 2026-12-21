@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // GEL bench: the guards on real public repos pinned to a commit.
-//   node bench/run.mjs [--work <dir>] [--out bench/results.json]
+//   node docs/bench/run.mjs [--work <dir>] [--out docs/bench/results.json]
 // 1. clean: every guard on the untouched repo. Secret findings here are false alarms.
 // 2. planted: one defect at a time in a seeded random place; did the guard point at it?
 // 3. without GEL: would the repo's own workflows catch the same class of defect?
@@ -9,8 +9,8 @@ import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, rea
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { walk, readText, isTestPath } from "../lib/fs.mjs";
-import { GUARD_NAMES, loadGuard } from "../lib/guards.mjs";
+import { walk, readText, isTestPath } from "../../lib/fs.mjs";
+import { GUARD_NAMES, loadGuard } from "../../lib/guards.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -18,7 +18,7 @@ const opt = (k, d) => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i
 const WORK = resolve(opt("work", join(here, ".work")));
 const OUT = resolve(opt("out", join(here, "results.json")));
 const corpus = JSON.parse(readFileSync(join(here, "corpus.json"), "utf8"));
-const git = (cwd, ...a) => execFileSync("git", a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+const git = (cwd, ...a) => execFileSync("git", a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); // NOSONAR S4036: runs the git or gh the user has on PATH, like any CLI
 
 // Seeded random, so every run plants in the same places.
 function rng(seed) { let s = seed >>> 0; return () => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -197,7 +197,7 @@ async function main() {
     msP50: [...repos.map((x) => x.ms)].sort((a, b) => a - b)[Math.floor(repos.length / 2)],
     msP95: [...repos.map((x) => x.ms)].sort((a, b) => a - b)[Math.floor(repos.length * 0.95)],
   };
-  // keep the real-PR track (bench/claims.mjs) that lives in the same file
+  // keep the real-PR track (docs/bench/claims.mjs) that lives in the same file
   const prev = existsSync(OUT) ? JSON.parse(readFileSync(OUT, "utf8")) : {};
   writeFileSync(OUT, JSON.stringify({ ...prev, summary, repos }, null, 1) + "\n");
   console.log(JSON.stringify(summary, null, 1));

@@ -4,22 +4,28 @@
 //            every list named in `capabilities` has a handler; both the 2026-07-28 `server/discover` and the legacy `initialize`
 //            are answered. Skipped where the repo depends on an MCP SDK server package, which answers the handshake itself.
 //   probe:   traffic cannot be judged from source, so the guard reads a MEASUREMENT written by
-//            `gel mcp-probe --url https://host/mcp --write bench/mcp-probe.json` (it connects as a scanner does):
+//            `gel mcp-probe --url https://host/mcp --write docs/bench/mcp-probe.json` (it connects as a scanner does):
 //   "mcp_server": {
 //     "url": "https://host/mcp",          // the live endpoint; with it the probe file is required
-//     "result": "bench/mcp-probe.json",   // optional, default bench/mcp-probe.json
+//     "result": "docs/bench/mcp-probe.json",   // optional, default docs/bench/mcp-probe.json
 //     "max_age_days": 7,                  // optional, default 7
 //     "min_description": 20               // optional, default 20
 //   }
 // It applies when docs/gel.json has "mcp_server", or when a source file routes /mcp. An archived repo needs nothing.
+import { benchFile } from "../../lib/bench-dir.mjs";
 export const name = "mcp-server";
 
 const SOURCE = /\.(m?[jt]s|[jt]sx)$/;
-const SKIP = /(?:(?:^|\/)(?:node_modules|dist|build|tests?|__tests__|e2e|\.wrangler)\/)|(?:\.(?:test|spec|d)\.[jt]s$)/;
+const SKIP = /(?:(?:^|\/)(?:node_modules|dist|build|tests?|test-support|fixtures|__tests__|e2e|\.wrangler)\/)|(?:\.(?:test|spec|d)\.[cm]?[jt]s$)/;
 // The way a server routes its endpoint (the same rule as agent-readiness).
-const MCP_ROUTE = /(?:\b(?:pathname|path|url)\s*={2,3}\s*["'`]\/mcp["'`]|\.(?:all|post|get|use|route)\(\s*["'`]\/mcp["'`])/;
+export const MCP_ROUTE = /(?:\b(?:pathname|path|url)\s*={2,3}\s*["'`]\/mcp["'`]|\.(?:all|post|get|use|route)\(\s*["'`]\/mcp["'`])/;
 const SDK = /"@modelcontextprotocol\/(?:sdk|server)"/;
-const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+export const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+// Code a generator writes for another app: a template literal that spans lines. flisk-sh/flisk-cli's
+// backend-frameworks/mcp.ts returns a whole MCP server as one, and its `path === '/mcp'` is that app's route, not
+// flisk-cli's (flisk-sh/gel#336). Blanked, newlines kept, so line numbers still match.
+const TEMPLATE = /`(?:\\[\s\S]|[^`\\])*`/g;
+export const served = (text) => code(text).replace(TEMPLATE, (m) => (m.includes("\n") ? m.replace(/[^\n]/g, " ") : m));
 const lineAt = (text, i) => text.slice(0, i).split("\n").length;
 // `name: "check_packages"`: a string-valued name. A property `name: { type: "string" }` in a schema does not match.
 const NAME = /\bname\s*:\s*(["'`])([A-Za-z][\w.-]*)\1/g;
@@ -68,7 +74,7 @@ export function run({ cfg, files, read, ctx }) {
   const sources = list.filter((f) => SOURCE.test(f) && !SKIP.test(f));
   const text = new Map();
   const get = (f) => { if (!text.has(f)) text.set(f, read?.(f) ?? ""); return text.get(f); };
-  const routeFile = sources.find((f) => MCP_ROUTE.test(code(get(f))));
+  const routeFile = sources.find((f) => MCP_ROUTE.test(served(get(f))));
   if (!declared && !routeFile) return { pass: true, findings: [] };
   const findings = [];
   const add = (file, line, message) => findings.push({ file, line, message: `mcp server: ${message}` });
@@ -99,10 +105,10 @@ export function run({ cfg, files, read, ctx }) {
   // --- probe ---
   const at = (message) => add("docs/gel.json", 0, message);
   if (!declared || typeof c.url !== "string" || !c.url) {
-    at(`${routeFile ?? "this repo"} serves MCP but docs/gel.json has no "mcp_server": {"url": "https://host/mcp"}: add it and commit \`gel mcp-probe --url <it> --write bench/mcp-probe.json\``);
+    at(`${routeFile ?? "this repo"} serves MCP but docs/gel.json has no "mcp_server": {"url": "https://host/mcp"}: add it and commit \`gel mcp-probe --url <it> --write docs/bench/mcp-probe.json\``);
     return { pass: false, findings };
   }
-  const resultFile = typeof c.result === "string" && c.result.trim() ? c.result.trim() : "bench/mcp-probe.json";
+  const resultFile = benchFile(typeof c.result === "string" && c.result.trim() ? c.result.trim() : "docs/bench/mcp-probe.json", list);
   const raw = list.includes(resultFile) ? read?.(resultFile) : null;
   if (raw == null) { at(`"${resultFile}" is missing: run \`gel mcp-probe --url ${c.url} --write ${resultFile}\` and commit it`); return { pass: false, findings }; }
   let r;

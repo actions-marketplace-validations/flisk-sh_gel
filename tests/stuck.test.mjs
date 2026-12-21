@@ -6,12 +6,19 @@ import { stuckReasons, stuckTitle, revertTitle, raise, resolve, findIssue, creat
 test("a fix is stuck on errors to clear, not on lines the fixer chose to leave", () => {
   assert.deepEqual(stuckReasons({ unresolved: [
     { file: "src/mcp.js", line: 10, why: 'tool "list_sites": inference returned HTTP 429' },
-    { file: "bench/mcp-probe.json", line: 0, why: "probe failed: fetch failed" },
+    { file: "docs/bench/mcp-probe.json", line: 0, why: "probe failed: fetch failed" },
     { file: "a.sh", line: 3, why: "two tests on one line, not safe to rewrite" },
-  ] }), ['`src/mcp.js:10` tool "list_sites": inference returned HTTP 429', "`bench/mcp-probe.json:0` probe failed: fetch failed"]);
+  ] }), ['`src/mcp.js:10` tool "list_sites": inference returned HTTP 429', "`docs/bench/mcp-probe.json:0` probe failed: fetch failed"]);
   assert.deepEqual(stuckReasons({ unresolved: [{ file: "a", line: 1, why: "no model key (FLISK_INFERENCE_KEY or ANTHROPIC_API_KEY)" }] }).length, 1);
   assert.deepEqual(stuckReasons({ error: "boom\nstack" }), ["boom"]);
   assert.deepEqual(stuckReasons({}), []);
+});
+
+test("an mcp-server finding with no fix raises the alarm", () => {
+  const report = { fixer: "mcp-server", better: false, after: { "mcp-server": 1 }, unresolved: [] };
+  assert.match(stuckReasons(report)[0], /^1 mcp-server finding\(s\) left/);
+  assert.deepEqual(stuckReasons({ ...report, after: { "mcp-server": 0 } }), []);
+  assert.deepEqual(stuckReasons({ ...report, better: true }), []);
 });
 
 // a fake `gh` over a list of issues
@@ -50,7 +57,7 @@ test("every autofix job may write issues, and the alarms use the workflow token"
   const jobs = w.split("\njobs:\n")[1].split(/\n  (?=[a-z-]+:\n)/);
   assert.ok(jobs.length >= 5);
   for (const j of jobs) {
-    assert.match(j, /permissions: \{ contents: read, issues: write \}/, j.split("\n")[0]);
+    assert.match(j, /permissions: \{ contents: read, issues: write(, actions: write)? \}/, j.split("\n")[0]);
     assert.match(j, /ISSUES_TOKEN: \$\{\{ github\.token \}\}/, j.split("\n")[0]);
   }
 });

@@ -5,6 +5,10 @@
 # mcp-verify runs every hour: it probes servers again after an MCP fix deploys and reverts a fix that made one worse.
 name: Autofix
 on:
+  # a changed rule runs at once: PRs a reviewer rejected are built again without anybody closing them
+  push:
+    branches: [main]
+    paths: [lib/fix*.mjs, lib/stale-pr.mjs, scripts/autofix.mjs]
   schedule:
     - cron: "41 4 * * *"
     - cron: "23 * * * *"
@@ -262,12 +266,12 @@ jobs:
     if: (github.event_name != 'schedule' || github.event.schedule == '41 4 * * *') && !inputs.fixer
     permissions: { contents: read, issues: write }
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        fixer: [install-ignore-scripts, frozen-install, docker-hardening, html-sanitization]
+        fixer: [install-ignore-scripts, frozen-install, docker-hardening, html-sanitization, curl-https-only, shell-install-scripts, vite-client-types]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -279,13 +283,16 @@ jobs:
           app-id: ${{ secrets.GEL_APP_ID }}
           private-key: ${{ secrets.GEL_APP_PRIVATE_KEY }}
           fallback: ${{ secrets.GEL_AUTOFIX_GITHUB_TOKEN }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5 # lib/fix-codescan.mjs asks bun whether a lockfile is in sync before it freezes an install
       - name: Fix and open PRs
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           ISSUES_TOKEN: ${{ github.token }} # alarms as issues in this repo (lib/stuck.mjs); the App has no issues permission
           FIXER: ${{ matrix.fixer }}
-          MAX: ${{ inputs.max || '5' }}
-          WIP: ${{ inputs.wip || '3' }}
+          MAX: ${{ inputs.max || '15' }} # higher than the other fixers: these have a backlog across the org
+          WIP: ${{ inputs.wip || '10' }}
           GEL_PAUSE: ${{ vars.GEL_PAUSE }}
           REPO: ${{ inputs.repo }}
           DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
@@ -355,7 +362,8 @@ jobs:
       - name: Open or close the crash issue
         env:
           ISSUES_TOKEN: ${{ github.token }}
-          FAILED: ${{ contains(needs.*.result, 'failure') }}
+          # a job over its timeout-minutes ends as "cancelled", not "failure": in the nightly run that counts too
+          FAILED: ${{ contains(needs.*.result, 'failure') || (github.event.schedule == '41 4 * * *' && contains(needs.*.result, 'cancelled')) }}
           NIGHTLY: ${{ github.event.schedule == '41 4 * * *' }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           GH_REPO: ${{ github.repository }}

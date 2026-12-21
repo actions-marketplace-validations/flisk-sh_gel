@@ -29,6 +29,15 @@
     "click-map": "report",
     "sonar-patterns": "report",
     "install-ignore-scripts": "report",
+    "shell-install-scripts": "report",
+    "hardcoded-ip": "report",
+    "cleartext-url": "report",
+    "insecure-random": "report",
+    "docker-env-secret": "report",
+    "public-tmp-dir": "report",
+    "sri-integrity": "report",
+    "docker-pip-binary": "report",
+    "vite-client-types": "report",
     "curl-https-only": "report",
     "log-injection": "report",
     "os-command-path": "report",
@@ -52,6 +61,7 @@
     "directory-policy": "report",
     "privacy-page": "report",
     "legal-pages": "report",
+    "shared-ci": "block",
     "stale-base": "block"
   }
 }

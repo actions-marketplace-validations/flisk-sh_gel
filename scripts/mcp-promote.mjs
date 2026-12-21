@@ -1,5 +1,5 @@
 // Daily, for every repo that declares "mcp_server" in docs/gel.json:
-//  1. keep its committed probe fresh (a PR with a new bench/mcp-probe.json two days before it goes stale), so a
+//  1. keep its committed probe fresh (a PR with a new docs/bench/mcp-probe.json two days before it goes stale), so a
 //     blocking guard never turns a repo red only because time passed;
 //  2. once the guard has been clean for a week (lib/mcp-promote.mjs), open a PR that makes it block.
 // Both PRs merge themselves once their checks pass. A promotion is proposed once: a person who closes or undoes it
@@ -20,6 +20,7 @@ import { probe } from "../lib/mcp-probe.mjs";
 import { makeSettle } from "../lib/fleet-pr.mjs";
 import { findIssue, raise, resolve, revertTitle, stuckTitle } from "../lib/stuck.mjs";
 import { GUARD, CLEAN_DAYS, effectiveLevel, promotedConfig, findingsIn, cleanWeek, probeNeedsRefresh } from "../lib/mcp-promote.mjs";
+import { CO_AUTHOR } from "../lib/credit.mjs";
 
 const args = process.argv.slice(2);
 const opt = (k) => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i + 1] : undefined; };
@@ -34,7 +35,7 @@ const post = (path, body, method = "POST") => JSON.parse(sh("gh", ["api", "-X", 
 const issuesGh = (a) => sh("gh", a, { env: { ...process.env, GH_TOKEN: process.env.ISSUES_TOKEN || process.env.GH_TOKEN } });
 const log = (s) => { console.log(s); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, s + "\n"); };
 const firstLine = (e) => String(e?.stderr ?? e?.message ?? e).split("\n")[0];
-const settle = makeSettle({ gh, api, post, firstLine, tally: { auto: 0, merged: 0, waiting: 0, manual: 0 }, log });
+const settle = makeSettle({ gh, tally: { waiting: 0 }, log });
 
 /** The parsed gel-records of the default branch, newest first, back to the first one older than the window. */
 function records(repo, branch, dir) {
@@ -77,7 +78,7 @@ function openPr(repo, base, branch, path, content, title, body) {
   let sha;
   try { sha = api(`repos/${repo}/contents/${path}?ref=${branch}`).sha; } catch { sha = undefined; }
   const author = process.env.GEL_BOT_LOGIN || "GEL";
-  post(`repos/${repo}/contents/${path}`, { message: `${title}\n\nSigned-off-by: ${author} <noreply@flisk.sh>`, branch, content: Buffer.from(content).toString("base64"), ...(sha && { sha }) }, "PUT");
+  post(`repos/${repo}/contents/${path}`, { message: `${title}\n\nSigned-off-by: ${author} <noreply@flisk.sh>\n${CO_AUTHOR}`, branch, content: Buffer.from(content).toString("base64"), ...(sha && { sha }) }, "PUT");
   const url = gh("pr", "create", "-R", repo, "--base", base, "--head", branch, "--title", title, "--body", body).trim();
   log(`  opened ${url}`);
   settle(repo, base, url);
@@ -95,7 +96,7 @@ async function one(repo) {
   if (!url || effectiveLevel(cfg) === "off") return;
   log(`- ${repo}: ${GUARD} is ${effectiveLevel(cfg)}`);
 
-  const resultFile = cfg.mcp_server.result ?? "bench/mcp-probe.json";
+  const resultFile = cfg.mcp_server.result ?? "docs/bench/mcp-probe.json";
   const open = (branch) => prs(repo, branch).find((p) => p.state === "OPEN");
   if (open(REFRESH)) settle(repo, base, open(REFRESH).url);
   else if (probeNeedsRefresh(fileAt(resultFile), cfg) && !open("gel/fix-mcp-server")) {
