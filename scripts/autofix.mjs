@@ -15,11 +15,12 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isPaused, budget } from "../lib/brakes.mjs";
-import { stuckReasons, stuckTitle, stuckRepos, revertTitle, findIssue, raise, resolve } from "../lib/stuck.mjs";
+import { findingCounts, stuckReasons, stuckTitle, stuckRepos, revertTitle, findIssue, raise, resolve } from "../lib/stuck.mjs";
 import { isRebuildable, isRed, rebuildChangesNothing, isRejected, askAgain } from "../lib/stale-pr.mjs";
 import { redBecauseOfBase } from "../lib/inherited-red.mjs";
 import { readinessLines } from "../lib/pr-body.mjs";
 import { dockerLeaveOut } from "../lib/fix-codescan.mjs";
+import { alertRepos } from "../lib/alert-repos.mjs";
 import { FIXERS, FIXER_NAMES, ALERT_RULES, isFixer, mcpNotSelfMerging } from "../lib/fixers.mjs";
 import { CO_AUTHOR } from "../lib/credit.mjs";
 
@@ -69,30 +70,24 @@ function workerRepos() {
 const CODESCAN = {
   "vite-client-types": { title: (r) => `fix(types): add vite/client types to ${r.files.length} Vite apps (GEL)`, what: "Adds `src/vite-env.d.ts` with `/// <reference types=\"vite/client\" />` to each Vite TypeScript app the vite-client-types guard reported, so `import.meta.env` type-checks (TS2339) even when a generated tsconfig sets its own `types`. Only new files were written; no existing file was changed." },
   "install-ignore-scripts": { title: (r) => `ci: install without lifecycle scripts in ${r.files.length} workflow files (GEL)`, what: "Adds `--ignore-scripts` to each workflow install the install-ignore-scripts guard reported (SonarCloud githubactions:S6505), so a dependency's install script cannot run with the job's token. Where the tool has a lockfile in the repo, the same line also installs from it (`--frozen-lockfile`, `npm ci`; githubactions:S8543). If a dependency needs its script (a native build), CI on this PR goes red: close it and freeze that line in `docs/gel.json`." },
+  "workflow-global-install": { title: (r) => `ci: global installs without lifecycle scripts in ${r.files.length} workflow files (GEL)`, what: "Adds `--ignore-scripts` to each global install (`npm install --global ...`) the workflow-global-install guard reported (SonarCloud githubactions:S6505), so a package's install script cannot run with the job's token. A global install at `@latest` or with no version is left for a person to pin. If a package needs its install script, CI on this PR goes red: close it and freeze that line in `docs/gel.json`." },
+  "workflow-pipe-to-shell": { title: (r) => `ci: check downloaded scripts before running them in ${r.files.length} workflow files (GEL)`, what: "Each `curl <script on raw.githubusercontent.com> | bash` the workflow-pipe-to-shell guard reported (SonarCloud githubactions:S8482) now downloads the script at the commit its branch points to today, checks its SHA-256 and only then runs it. A branch that moves later no longer changes what the job runs. To take a newer script, bump the commit and the digest together. A download that is not a GitHub raw script is left for a person." },
   "frozen-install": { title: (r) => `ci: install from the lockfile in ${r.files.length} workflow files (GEL)`, what: "Makes each workflow install the frozen-install guard reported use the committed lockfile (SonarCloud githubactions:S8543): `bun install --frozen-lockfile`, `npm ci`, `pnpm|yarn install --frozen-lockfile`. Only lines whose tool has a lockfile in the repo and that name no package were changed. A lockfile that was behind package.json is regenerated from it (`bun install --lockfile-only`, `npm install --package-lock-only`, no scripts) and is part of this PR: check its diff." },
   "docker-hardening": { title: (r) => `fix(docker): no install scripts, frozen installs, non-root user in ${r.files.length} Dockerfiles (GEL)`, what: "Rewrites what the docker-hardening guard reported (SonarCloud docker:S6505, docker:S8543, docker:S6471): `--ignore-scripts` on each `RUN` install, a frozen install where a `COPY` brings the lockfile in by its exact name, and `USER bun`/`node`/`deno` before `CMD` in the final stage. It merges itself only after GEL built every changed image with the fix; if a build failed, the reason is below and a person merges it. A build does not start the app: if it writes files where only root could, it fails at start and the deploy shows it." },
   "curl-https-only": { title: (r) => `fix(security): keep downloads on https in ${r.files.length} files (GEL)`, what: "Adds `--proto =https` to each `curl` the curl-https-only guard reported (SonarCloud S6506), so a redirect cannot drop the download to plain http. Only commands whose URL is a literal https address were changed." },
   "shell-install-scripts": { title: (r) => `fix(security): install without lifecycle scripts in ${r.files.length} shell scripts (GEL)`, what: "Adds `--ignore-scripts` to each install the shell-install-scripts guard reported (SonarCloud shell:S6505). If a dependency needs its script (a native build), close this PR and mark that line `# NOSONAR`." },
-  "html-sanitization": { title: (r) => `fix(security): ${r.fixed} CodeQL sanitization fixes in ${r.files.length} files (GEL)`, what: "Rewrites what the html-sanitization guard reported (CodeQL js/incomplete-sanitization, js/incomplete-url-substring-sanitization): an escape like `.replace(/\\|/g, \"\\\\|\")` now escapes the backslash first, and `startsWith(\"https://host\")` checks `\"https://host/\"`, so `https://host.evil.example` no longer passes." },
+  "html-sanitization": { title: (r) => `fix(security): ${r.fixed} CodeQL sanitization fixes in ${r.files.length} files (GEL)`, what: "Rewrites what the html-sanitization guard reported (CodeQL js/bad-tag-filter, js/incomplete-sanitization, js/incomplete-url-substring-sanitization): a tag filter now also ends at `</script >`; an escape like `.replace(/\\|/g, \"\\\\|\")` now escapes the backslash first, and `startsWith(\"https://host\")` checks `\"https://host/\"`, so `https://host.evil.example` no longer passes." },
 };
 
-// Repos with open code-scanning alerts (SonarCloud, CodeQL) of the rules this fixer rewrites. Needs a token that may read
-// security events; without one it is empty and the Cilytics list alone is used.
-function alertRepos() {
-  const rules = new Set(ALERT_RULES[FIXER] ?? []);
-  if (!rules.size) return [];
-  try {
-    const rows = sh("gh", ["api", "--paginate", "orgs/flisk-sh/code-scanning/alerts?state=open&per_page=100", "-q", ".[] | [.repository.full_name, .rule.id] | @tsv"]);
-    return [...new Set(rows.split("\n").filter(Boolean).map((l) => l.split("\t")).filter(([, id]) => rules.has(id)).map(([r]) => r))];
-  } catch { return []; }
-}
+// Needs a token that may read code-scanning alerts; without one the run warns and the Cilytics list alone is used.
+const readAlerts = () => sh("gh", ["api", "--paginate", "orgs/flisk-sh/code-scanning/alerts?state=open&per_page=100", "-q", ".[] | [.repository.full_name, .rule.id] | @tsv"]);
 
 async function candidates() {
   if (opt("repo")) return [opt("repo")];
   if (CODESCAN[FIXER]) {
     const d = await (await fetch(DATA)).json();
     const shown = d.repos.filter((r) => !r.archived && !r.fork && r.gel?.guards?.some((g) => g.guard === FIXER && g.findings > 0)).map((r) => `${d.org}/${r.name}`);
-    return [...new Set([...alertRepos(), ...shown])].filter((r) => !SKIP.has(r.split("/")[1]));
+    return [...new Set([...alertRepos(ALERT_RULES[FIXER], readAlerts, (m) => log(`::warning::${m}`)), ...shown])].filter((r) => !SKIP.has(r.split("/")[1]));
   }
   const d = await (await fetch(DATA)).json();
   if (FIXER === "privacy-page") return workerRepos().filter((r) => !SKIP.has(r.split("/")[1]));
@@ -181,7 +176,7 @@ if (!opt("repo")) {
 }
 const waiting = new Map(repos.map((r) => [r, openPr(r)]));
 // a PR a reviewer rejected is built again with today's rules; it waits for its reviewer, so it does not use up the cap
-const view = (url) => { try { return JSON.parse(sh("gh", ["pr", "view", url, "--json", "statusCheckRollup,commits,reviewDecision,latestReviews,files"])); } catch { return null; } };
+const view = (url) => { try { return JSON.parse(sh("gh", ["pr", "view", url, "--json", "statusCheckRollup,commits,reviewDecision,latestReviews,files,mergeable,mergeStateStatus"])); } catch { return null; } };
 const views = new Map(repos.filter((r) => waiting.get(r)).map((r) => [r, view(waiting.get(r))]));
 const rejected = new Set(FIXER === "mcp-server" ? [] : repos.filter((r) => isRejected(views.get(r))));
 const open = repos.filter((r) => waiting.get(r) && !rejected.has(r)).length;
@@ -212,7 +207,7 @@ for (const repo of repos) {
     let report;
     try { report = JSON.parse(sh("node", [join(here, "../bin/gel.mjs"), "fix", FIXER, "--root", dir, "--repo", repo, "--json", "--regenerate"], { env: { ...process.env, GITHUB_REPOSITORY: "" } })); }
     catch (e) { report = JSON.parse(e.stdout || "{}"); }
-    const b = report.before?.[FIXER], a = report.after?.[FIXER];
+    const { b, a } = findingCounts(report, FIXER);
     // a Dockerfile fix merges itself only after GEL built every changed image with it (lib/fix-codescan.mjs)
     const dockerBuild = (f, ctx) => sh("docker", ["build", "-q", "-f", join(dir, f), join(dir, ctx)], { timeout: 900_000 });
     // an image that does not build keeps its old Dockerfile: the rest of the PR still merges
@@ -243,7 +238,7 @@ for (const repo of repos) {
       if (report.error) log(`  error: ${String(report.error).split("\n")[0]}`);
       // stuck on an error: raise the alarm
       const reasons = stuckReasons(report);
-      // nothing to fix mechanically and no red PR waiting: an old alarm is over (b is unknown when the fixer crashed)
+      // nothing to fix mechanically and no red PR waiting: an old alarm is over (b is undefined only when the fixer crashed)
       if (reasons.length || ((!rebuild || redo) && b !== undefined)) alarm(repo, reasons, ` (${b} -> ${a} findings)`);
       // the reviewer said no, and today's rules have nothing better to offer: take the PR back
       if ((redo || rebuild) && !dry && !reasons.length) { sh("gh", ["pr", "close", existing, "--delete-branch", "--comment", "GEL's current rules no longer make this change, so GEL closes it."]); log(`  closed ${existing}: rejected, and nothing left to change`); }

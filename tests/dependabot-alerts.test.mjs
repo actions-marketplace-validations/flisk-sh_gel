@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { lower, blocker, plan, stillVulnerable, stillVulnerableGems, gemVersions, parentsHolding, prText, BRANCH, raiseRange, floorOf, rewriteManifest, inWorkspace, lockfilesFor, lockBlocker } from "../lib/dependabot-alerts.mjs";
-import { FLEET } from "../lib/merge-green.mjs";
+import { ORG_JOBS } from "../lib/merge-green.mjs";
 
 const alert = (over = {}) => ({
   number: 1, repository: { full_name: "o/r", name: "r" },
@@ -24,7 +24,7 @@ test("a vulnerable, unbundled package in an npm lockfile can be fixed", () => {
 test("it refuses what a lockfile update cannot move, with the reason", () => {
   assert.match(blocker(alert(), lock("7.8.5", { inBundle: true })), /bundled/);
   assert.match(blocker(alert({ security_vulnerability: { package: { name: "semver" }, first_patched_version: null } }), lock("7.8.5")), /no patched version/);
-  assert.match(blocker(alert({ dependency: { manifest_path: "worker/Worker.csproj" } }), lock("7.8.5")), /neither an npm package-lock\.json, a package\.json nor a Gemfile\.lock/);
+  assert.match(blocker(alert({ dependency: { manifest_path: "worker/Worker.csproj" } }), lock("7.8.5")), /is not a package-lock\.json, package\.json, pnpm-lock\.yaml, Gemfile\.lock or requirements/);
   assert.match(blocker(alert(), null), /could not be read/);
 });
 
@@ -109,10 +109,10 @@ test("lockfilesFor outside any workspace gives the directory's own lockfile, or 
   assert.deepEqual(lockfilesFor("tools/b", exists, read), []);
 });
 
-test("only bun.lock and package-lock.json are regenerated; pnpm and yarn lockfiles block with the reason", () => {
+test("bun.lock, package-lock.json and pnpm-lock.yaml are regenerated; a yarn lockfile blocks with the reason", () => {
   assert.equal(lockBlocker({ file: "bun.lock", tool: "bun" }), null);
   assert.equal(lockBlocker({ file: "package-lock.json", tool: "npm" }), null);
-  assert.match(lockBlocker({ file: "pnpm-lock.yaml", tool: "pnpm" }), /pnpm lockfile/);
+  assert.equal(lockBlocker({ file: "pnpm-lock.yaml", tool: "pnpm" }), null);
   assert.match(lockBlocker({ file: "yarn.lock", tool: "yarn" }), /yarn lockfile/);
 });
 
@@ -123,7 +123,7 @@ test("the PR text lists each range move with its lockfiles and says when a move 
   assert.match(body, /new major needs a code change by hand/);
 });
 
-test("the branch is one the merge job merges", () => assert.ok(FLEET.includes(BRANCH)));
+test("the branch is one the merge job merges", () => assert.ok(ORG_JOBS.includes(BRANCH)));
 
 test("parentsHolding names the packages whose own range holds a vulnerable child back", () => {
   const l = { packages: {

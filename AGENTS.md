@@ -1,5 +1,15 @@
 # Agents working in flisk-sh/gel
 
+## Do not fix Dependabot alerts by hand
+
+The `Batch org changes` workflow fixes them in every flisk-sh repo, public and private, on the branch `gel/batch` (producer `dependabot-alerts`, `lib/batch/dependabot-alerts.mjs`, [ADR 0013](docs/adr/0013-dependabot-alerts-are-fixed-in-the-lockfile.md)). Do not open a PR of your own for an alert. To run it now:
+
+```bash
+gh workflow run "Batch org changes" -R flisk-sh/gel -f producers=dependabot-alerts
+```
+
+The run log has a `block` line, with the reason, for every alert it cannot fix (no patch, bundled package, yarn). Those are the only ones a person fixes.
+
 ## Do not bump GEL pins by hand
 
 Every flisk-sh repo pins GEL to a commit SHA in `.github/workflows/gel.yml`. The `Bump GEL pins` workflow (`.github/workflows/bump-pins.yml`, `scripts/bump-pins.mjs`) moves them for you:
@@ -26,6 +36,14 @@ node scripts/bump-pins.mjs --apply --max all
 ```
 
 Set the repository variable `GEL_PAUSE` to `1` to stop it.
+
+## Do not copy a shared file by hand
+
+A file several repos use has one source in `templates/shared/<name>` ([ADR-0014](docs/adr/0014-shared-files-have-one-source-in-gel.md)). A repo's copy is the same text under a first line `// gel:shared <name> <hash>`, in a file that keeps the source's file name (`counter.js`). The `shared-files` guard fails a copy that was edited by hand or is behind its source.
+
+- Change the source, then `node scripts/sync-shared-files.mjs --write` (it rewrites `guards/shared-files/manifest.mjs`; a test fails when you forget).
+- The `Bump GEL pins` job brings every marked copy to the new source in the same commit as the pin (`copyUpdates` in `scripts/bump-pins.mjs`), so the guard is never red on a bump PR and nobody has to act. `gel fix shared-files` does the same by hand.
+- A new copy: `// gel:shared <name> <hash>` plus the source text, from `copyOf` in `lib/shared-files.mjs`; keep the source's file name so the bump job finds it.
 
 ## Do not commit MCP bench files by hand
 
@@ -57,6 +75,17 @@ The `Trim CI` workflow (`.github/workflows/ci-trim.yml`, `scripts/ci-trim.mjs`, 
 - A workflow that calls `flisk-sh/.github/.github/workflows/{ci,codeql,dependency-review}.yml` gains `paths-ignore` on `pull_request` for GEL's own files. Left alone when the same workflow runs the GEL guards, filters on `paths:`, or the default branch requires a check that this workflow reports, or CodeQL merge protection (a skipped run never reports it).
 - A workflow on `pull_request` without any `concurrency` gets `group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}` with `cancel-in-progress: true`, so only PR runs cancel each other. Left alone for reusable workflows and for PR activity where one run must not stop another (labels, close, edits).
 
+## Org changes ride on one branch
+
+The `Batch org changes` workflow (`.github/workflows/batch.yml`, `scripts/batch.mjs`, every 6 hours) puts every pending org change for a repo on `gel/batch`, one commit per producer in one push, so CI runs once for all of them ([docs/batch-branch.md](docs/batch-branch.md)). Producers live in `lib/batch/` (list in `lib/batch/index.mjs`, interface in `lib/batch/plan.mjs`); so far the pin bump, `ci-trim`, `deploy-event`, `safe-deploy`, `deploy-workflow`, `codeowners`, `mcp-probe` and `bench-refresh`. Their own jobs (`Bump GEL pins`, `Trim CI`, `Ensure deploy event`, `Ensure safe deploy`, `Ensure deploy workflow`, `Ensure reviewers CODEOWNERS`, `Refresh MCP bench files`, and the probe refresh of `GEL MCP promote`) still run, but leave a repo alone where `gel/batch` carries their change. A producer that turns the batch PR red twice leaves it for that repo and goes back to its own branch. A `gel/batch` PR whose producers are all `gelOnly` merges on the required checks alone (`batchGelOnly` in `lib/merge-green.mjs`); add a new gelOnly producer's title to `GEL_ONLY_TITLES`.
+
+```sh
+gh workflow run "Batch org changes" -R flisk-sh/gel -f dry_run=true                 # report only
+gh workflow run "Batch org changes" -R flisk-sh/gel -f only=grow -f producers=pin   # one repo, one producer
+```
+
+`GEL_PAUSE` stops it; the repository variable `GEL_BATCH_SKIP=<name>,<name>` turns producers off.
+
 ## Do not add the deploy event by hand
 
 The `Ensure deploy event` workflow (`.github/workflows/deploy-event.yml`, `scripts/deploy-event.mjs`, text logic in `lib/deploy-event.mjs`) runs daily and on every change to those files. In every non-archived flisk-sh repo, each workflow that reads `secrets.CLOUDFLARE_API_TOKEN` and deploys after a merge (a `push` or `workflow_run` trigger) also runs on `repository_dispatch` `deploy-token-rotated`. flisk-sh/secrets sends that event after it stores a new token and waits for the deploy ([ADR-0028](https://github.com/flisk-sh/secrets/blob/main/docs/adr/0028-a-new-token-starts-its-deploy.md)). It opens one PR per repo on the branch `gel/deploy-event`, merged by the merge-green job.
@@ -65,16 +94,16 @@ The `Ensure deploy event` workflow (`.github/workflows/deploy-event.yml`, `scrip
 - Shell tests of the event name stay as they are, so the event takes the path a push takes (for example a check that the commit passed CI).
 - A green rotation run whose deploy job was skipped is red in flisk-sh/secrets, so a condition this rewrite missed shows up there.
 
-## Do not merge agent or fleet pull requests by hand
+## Do not merge agent or org pull requests by hand
 
 The `Merge green agent PRs` workflow (`.github/workflows/merge-green.yml`, `scripts/merge-green.mjs`, rules in `lib/merge-green.mjs`) squash merges `claude/*` pull requests across flisk-sh once every check passed. Never ask a person to merge one.
 
-It also merges the fleet jobs' pull requests (`FLEET` in `lib/merge-green.mjs`). A fleet job never arms `gh pr merge --auto`, and never force-updates a branch with a hand commit on it (`heldByHand` in `lib/fleet-pr.mjs`); `tests/fleet-pr.test.mjs` fails a job that does either.
+It also merges the org job's pull requests (`ORG_JOBS` in `lib/merge-green.mjs`). An org job never arms `gh pr merge --auto`, and never force-updates a branch with a hand commit on it (`heldByHand` in `lib/org-pr.mjs`); `tests/org-pr.test.mjs` fails a job that does either.
 
 - A pull request that needs a person's decision is opened as a **draft**, or labelled `hold`.
-- It never merges `secrets` or `ship` (`NO_APP_MERGE`: ship's ruleset `main: trusted people only` refuses the App, fleet pull requests included), or a pull request from a fork. It does merge `gel` and `.github`. An agent opens the pull request and leaves the merge to this job.
+- It never merges `secrets` or `ship` (`NO_APP_MERGE`: ship's ruleset `main: trusted people only` refuses the App, org pull requests included), or a pull request from a fork. It does merge `gel` and `.github`. An agent opens the pull request and leaves the merge to this job.
 - To merge at once instead of waiting for the schedule: `gh workflow run "Merge green agent PRs" -R flisk-sh/gel`.
-- `GEL_PAUSE` set to `1` stops it, as for the other fleet jobs.
+- `GEL_PAUSE` set to `1` stops it, as for the other org jobs.
 
 ## Do not chase workflow startup failures by hand
 
